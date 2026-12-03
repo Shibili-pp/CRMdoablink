@@ -342,7 +342,6 @@ export default function AppLayout() {
           <Outlet />
         </div>
         <OverduePopup />
-        <WorkingTodayPrompt />
         <HourlyLock />
       </div>
     </div>

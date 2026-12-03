@@ -8,6 +8,7 @@ import FollowUpDateModal, { FOLLOWUP_GATE_STATUSES } from '../components/FollowU
 import LostReasonModal, { BUCKET_PARK_STATUSES } from '../components/LostReasonModal';
 import { Empty, Field, FirmBadge, LEAD_STATUS_COLORS, Modal, Page, SkeletonRows, money } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
+import { statusesForClient } from '../utils/statusClients';
 
 function localPhone(row) {
   const digits = String(row.phoneNormalized || '').replace(/\D/g, '');
@@ -97,7 +98,7 @@ function PipelineRow({ row, statuses, leadRoles, leadFirms, toast, onSaved, onCl
       <td data-label="Status">
         <span className="cell-value">
           <select aria-label={`Status for ${row.name}`} value={form.status} style={{ background: color.bg, color: color.fg }} onClick={keep} onChange={(event) => changeStatus(event.target.value)}>
-            {statuses.map((status) => {
+            {statusesForClient(statuses, row.leadRole, form.status).map((status) => {
               const tone = LEAD_STATUS_COLORS[status.key] || { bg: '#fff', fg: '#334155' };
               return <option key={status.key} value={status.key} style={{ background: tone.bg, color: tone.fg }}>{status.label}</option>;
             })}

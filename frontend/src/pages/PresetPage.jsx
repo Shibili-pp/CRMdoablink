@@ -18,6 +18,7 @@ export default function PresetPage() {
   const [firms, setFirms] = useState([]);
   const [sources, setSources] = useState([]);
   const [name, setName] = useState('');
+  const [statusClient, setStatusClient] = useState('');
   const [clientName, setClientName] = useState('');
   const [firmName, setFirmName] = useState('');
   const [sourceName, setSourceName] = useState('');
@@ -39,7 +40,7 @@ export default function PresetPage() {
     .then((response) => setSources(response.data.data || []))
     .catch((error) => toast(messageFrom(error), 'error'));
 
-  useEffect(() => { if (showStatuses) load(); }, [showStatuses]);
+  useEffect(() => { if (showStatuses) { load(); loadClients(); } }, [showStatuses]);
   useEffect(() => { if (showClients) loadClients(); }, [showClients]);
   useEffect(() => { if (showFirms) loadFirms(); }, [showFirms]);
   useEffect(() => { if (showSources) loadSources(); }, [showSources]);
@@ -54,8 +55,13 @@ export default function PresetPage() {
     }
     setBusy(true);
     try {
+      if (!statusClient) {
+        toast('Choose the managing client for this status', 'error');
+        setBusy(false);
+        return;
+      }
       const sortOrder = (statuses.at(-1)?.sortOrder || 0) + 10;
-      await api.post('/api/v1/lead-statuses', { key, label, category: 'open', sortOrder });
+      await api.post('/api/v1/lead-statuses', { key, label, category: 'open', sortOrder, clients: [statusClient] });
       setName('');
       toast('Status added');
       await load();
@@ -175,18 +181,27 @@ export default function PresetPage() {
       {showStatuses && (
         <article className="card lead-block">
           <h3>Statuses</h3>
-          <p className="muted">Adding or deleting here updates the status list for staff and every other role.</p>
+          <p className="muted">Each status belongs to one managing client. Staff who handle that client are the only ones who see it. Fresh, RNP, UTC, Not interested and Disqualified stay for every client.</p>
           <ul className="preset-list">
-            {statuses.map((status) => (
-              <li key={status._id || status.key}>
-                <span>{status.label}</span>
-                <button className="btn danger" type="button" disabled={busy} onClick={() => removeStatus(status)}>Delete</button>
-              </li>
-            ))}
+            {statuses.map((status) => {
+              const names = (status.clients || []).map((key) => clients.find((item) => item.key === key)?.label || key);
+              return (
+                <li key={status._id || status.key}>
+                  <span>{status.label} <span className="muted">{names.length ? names.join(', ') : 'All clients'}</span></span>
+                  <button className="btn danger" type="button" disabled={busy} onClick={() => removeStatus(status)}>Delete</button>
+                </li>
+              );
+            })}
           </ul>
           <form onSubmit={addStatus}>
+            <Field label="Managing client">
+              <select aria-label="Status client" value={statusClient} onChange={(event) => setStatusClient(event.target.value)} required>
+                <option value="">Choose client</option>
+                {clients.map((client) => <option key={client.key} value={client.key}>{client.label}</option>)}
+              </select>
+            </Field>
             <Field label="New status">
-              <input aria-label="New status" value={name} onChange={(event) => setName(event.target.value)} placeholder="Example: Site visit" required />
+              <input aria-label="New status" value={name} onChange={(event) => setName(event.target.value)} placeholder="Example: Admission pending" required />
             </Field>
             <button className="btn lead-wide" type="submit" disabled={busy}>Add status</button>
           </form>

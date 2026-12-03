@@ -236,6 +236,7 @@ router.get('/invoices', requirePermission('revenue.view'), q, action((req) => re
 router.post('/invoices', requirePermission('revenue.manage'), validate({ body: schemas.invoice }), action((req, meta) => revenue.createInvoice(req.user, req.body, meta)));
 
 router.get('/dashboards/me', requirePermission('dashboard.view'), q, action((req) => dashboard.build(req.user, req.query)));
+router.get('/dashboards/sheet-leads', requirePermission('dashboard.view'), q, action((req) => dashboard.listSheetLeads(req.user, req.query)));
 router.get('/leaderboard', requirePermission('leaderboard.view'), q, action((req) => (req.query.view === 'team' ? board.teamBoard(req.user, req.query) : board.leaderboard(req.user, req.query))));
 
 router.get('/reports', requirePermission('reports.view'), action(() => reports.catalog()));

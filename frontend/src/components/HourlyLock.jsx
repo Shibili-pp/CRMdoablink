@@ -18,7 +18,7 @@ export default function HourlyLock() {
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 20000);
+    const timer = setInterval(load, 60000);
     return () => clearInterval(timer);
   }, [user?.id]);
 

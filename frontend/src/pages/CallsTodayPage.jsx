@@ -64,7 +64,7 @@ export default function CallsTodayPage() {
   const summary = meta.summary || {};
   const target = summary.dailyTarget || 120;
   const onList = summary.toCall ?? meta.total ?? 0;
-  const roomForAuto = Math.max(0, target - Number(onList || 0));
+  const roomForAuto = summary.roomForAuto ?? Math.max(0, target - Number(onList || 0));
   const roleLabel = (key) => leadRoles.find((item) => item.key === key)?.label || key || '—';
 
   const holdAssigned = Boolean(summary.holdAssigned);
@@ -74,7 +74,7 @@ export default function CallsTodayPage() {
       title="Calls today"
       subtitle={holdAssigned
         ? `${selectedName} · Owner Hold assigned is ON · dial list paused · Asia/Kolkata${meta.date ? ` · ${meta.date}` : ''}`
-        : `${selectedName} · hold leads stay here until bucket · target ${target} · Asia/Kolkata${meta.date ? ` · ${meta.date}` : ''}`}
+        : `${selectedName} · ${target} calls · sheet leads first · Asia/Kolkata${meta.date ? ` · ${meta.date}` : ''}`}
       actions={<button className="btn secondary" type="button" onClick={load}>Refresh</button>}
     >
       {holdAssigned && (
@@ -108,16 +108,15 @@ export default function CallsTodayPage() {
         <article className="card"><strong>{summary.utcHold ?? '—'}</strong><span className="muted">UTC hold</span></article>
         <article className="card"><strong>{summary.sheetToday ?? '—'}</strong><span className="muted">Sheet today</span></article>
         <article className="card"><strong>{summary.highPriority ?? '—'}</strong><span className="muted">High priority</span></article>
-        <article className="card"><strong>{roomForAuto}</strong><span className="muted">Room for auto (of {target})</span></article>
+        <article className="card"><strong>{roomForAuto}</strong><span className="muted">Open slots today</span></article>
       </div>
 
       <section className="lead-section" aria-label="Today call list">
         <h2>Today’s dial list{meta.total != null ? ` (${meta.total})` : ''}</h2>
         <p className="muted">
-          Order: 1) Inbound (sheet) by priority · 2) Admin+ manual assigns by priority · then other holds.
-          Fresh / Not Contacted (3 working days), RNP and UTC stay here until they move to the bucket.
-          Staff should keep dialing. Example: 40 holds + 20 sheet = 60; auto fills the rest to {target}.
-          Leads leave when status changes or they return to the bucket.
+          Each person gets {target} leads for the day. Google Sheet leads that are still Fresh or Not contacted come first, then untouched leads from Lead Management.
+          If 10 of those are called, those slots stay empty today. Lead Management does not fill them until the next day, or a later day when there is room.
+          A new Google Sheet lead still enters this list the same day. Leads that were not called stay here today, and any still pending are picked again when a slot opens on another day.
         </p>
       </section>
 

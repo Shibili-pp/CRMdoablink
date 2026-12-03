@@ -336,11 +336,23 @@ async function ensureReferenceData() {
       );
     }
   }
+  const sharedStatusKeys = ['fresh', 'not_contacted', 'rnp', 'utc', 'not_interested', 'disqualified'];
   await Promise.all(LEAD_STATUSES.map((status) => CustomLeadStatus.updateOne(
     { key: status.key },
-    { $setOnInsert: { ...status, isSystem: true, isActive: true } },
+    { $setOnInsert: { ...status, clients: sharedStatusKeys.includes(status.key) ? [] : ['education_consultant'], isSystem: true, isActive: true } },
     { upsert: true }
   )));
+  await CustomLeadStatus.updateMany(
+    { key: { $in: sharedStatusKeys } },
+    { $set: { clients: [] } },
+  );
+  await CustomLeadStatus.updateMany(
+    {
+      key: { $nin: sharedStatusKeys },
+      $or: [{ clients: { $exists: false } }, { clients: { $size: 0 } }],
+    },
+    { $set: { clients: ['education_consultant'] } },
+  );
   for (const key of ['rnp', 'utc', 'prospect', 'may_buy_later', 'dp_received', 'interested_to_buy', 'demo_confirmed', 'demo_rescheduled', 'demo_completed', 'demo_cancelled']) {
     const status = LEAD_STATUSES.find((item) => item.key === key);
     if (!status) continue;
@@ -409,12 +421,19 @@ async function removeStatus(user, id, meta) {
 async function saveStatus(user, body, meta, id) {
   const key = String(body.key || '').trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
   if (!key) throw new AppError('Status key is required', 422);
+  const roles = await getLeadRoles();
+  const allowed = new Set(roles.map((item) => item.key));
+  const clients = [...new Set((body.clients || []).map((item) => String(item || '').trim()).filter(Boolean))];
+  const invalid = clients.filter((item) => !allowed.has(item));
+  if (invalid.length) throw new AppError('Choose a managing client from the preset list', 422);
+  if (!id && !clients.length) throw new AppError('Choose which managing client this status is for', 422);
   const payload = {
     key,
     label: body.label.trim(),
     category: body.category,
     sortOrder: body.sortOrder ?? 0,
     isActive: body.isActive !== false,
+    ...(body.clients ? { clients } : {}),
   };
   const doc = id
     ? await CustomLeadStatus.findByIdAndUpdate(id, payload, { new: true })

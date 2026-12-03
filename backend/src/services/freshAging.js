@@ -79,10 +79,16 @@ async function stillUntouchedByAssignee(lead) {
 }
 
 /**
- * Fresh / Not Contacted stay with staff for 3 working days (Sun off).
- * If still untouched → park in bucket Untouched calls (not UTC).
+ * Paused while old Excel data is cleaned.
+ * Fresh / Not Contacted stay on the staff Lead Management until a real status change.
+ * They are not auto-moved to the Untouched calls bucket.
  */
 async function moveStaleUntouchedToBucket() {
+  return {
+    moved: 0,
+    blocked: true,
+    reason: 'untouched_bucket_paused',
+  };
   const assignAllow = require('./assignAllow');
   if (await assignAllow.isHoldAssignedOn()) {
     return {

@@ -304,7 +304,7 @@ export default function BucketPage() {
       )}
       <section className="lead-section" aria-label="New lead from sheet">
         <h2>New lead from sheet{sheetTotal == null ? '' : ` (${sheetTotal})`}</h2>
-        <p className="muted">Highest priority. Owner turns Auto assigning ON. Staff who open CRM and say Yes to “working today” are present — sheet and other auto leads split only among them. Target 120 after holds + sheet. Fresh / Not Contacted: 3 working days → Untouched calls (manual). RNP/UTC next-day rotate. 15% TL+ manual.</p>
+        <p className="muted">Highest priority. Owner turns Auto assigning ON. Staff who open CRM and say Yes to “working today” are present — sheet and other auto leads split only among them. Target 120 after holds + sheet. Fresh / Not Contacted stay with staff until a real status change. RNP/UTC next-day rotate. 15% TL+ manual.</p>
       </section>
       <DataTable
         className="lead-book"

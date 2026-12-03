@@ -5,6 +5,7 @@ import api, { downloadFile } from '../api/client';
 import SwapLeads from '../components/SwapLeads';
 import { DataTable, FirmBadge, PriorityBadge, Modal, Page, StatusBadge, LEAD_STATUS_COLORS, day } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
+import { statusesForStaff } from '../utils/statusClients';
 
 function roleLabel(roles, key) {
   return roles.find((role) => role.key === key)?.label || '—';
@@ -225,7 +226,7 @@ export default function LeadsPage() {
           <label className="field span-2"><span>Status</span>
             <select aria-label="Status" value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value, page: 1 })}>
               <option value="">All statuses</option>
-              {statuses.map((status) => {
+              {statusesForStaff(statuses, user).map((status) => {
                 const color = LEAD_STATUS_COLORS[status.key] || { bg: '#eef2f7', fg: '#334155' };
                 return <option key={status.key} value={status.key} style={{ background: color.bg, color: color.fg }}>{status.label}</option>;
               })}
@@ -301,7 +302,7 @@ export default function LeadsPage() {
       )}
       <section className="lead-section" aria-label="Untouched leads">
         <h2>Untouched leads{untouchedMeta?.total ? ` (${untouchedMeta.total})` : ''}</h2>
-        <p className="muted">Fresh / Not Contacted / Untouched — same hold. Staff keep them for 3 working days (Sunday off). If still no status change, they move to Untouched calls in the bucket (manual only). High priority first; after 24 hours shown in red.</p>
+        <p className="muted">Fresh / Not Contacted stay on this staff list. They are not sent to the bucket by time. They leave only after a real status change (RNP, UTC, follow-up, disqualified, and so on). High priority first; after 24 hours shown in red.</p>
         <DataTable
           className="lead-book"
           loading={loading}

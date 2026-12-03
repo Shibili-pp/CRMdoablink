@@ -1,5 +1,6 @@
 const {
   Lead, LeadAssignment, LeadActivity, LeadSwapRequest, User, Team, Counter, Payment, FollowUp, RevenueOpportunity,
+  SystemSetting,
 } = require('../models');
 const { AppError, paging, metaFor, escapeRegex, sortFrom, clean } = require('../utils/http');
 const { normalizePhone, isValidPhone, formatPhone } = require('../utils/phone');
@@ -132,7 +133,9 @@ async function buildLeadFilter(user, query, { bucket = false } = {}) {
   return combine(filter, scope);
 }
 
-const STATUS_TOUCH_TYPES = ['status_changed', 'demo_completed', 'onboarding_completed'];
+const STATUS_TOUCH_TYPES = ['status_changed', 'lead_status_changed', 'demo_completed', 'onboarding_completed'];
+const DIAL_CALL_TYPES = ['first_call', 'incoming_call', 'outgoing_call', 'call_connected', 'call_logged'];
+const CALLS_TODAY_ROSTER_KEY = 'callsTodayRoster';
 
 const UNTOUCHED_SAME_STATUSES = ['fresh', 'not_contacted'];
 
@@ -378,10 +381,14 @@ async function getById(user, id) {
   return { data: presentLead(lead.toObject()) };
 }
 
-async function assertStatus(status) {
+async function assertStatus(status, leadRole) {
   const statuses = await activeStatuses();
   const match = statuses.find((item) => item.key === status);
   if (!match) throw new AppError('Unknown lead status', 422);
+  const clients = Array.isArray(match.clients) ? match.clients : [];
+  if (leadRole && clients.length && !clients.includes(leadRole)) {
+    throw new AppError('This status is not for this client type', 422);
+  }
   return match;
 }
 
@@ -402,8 +409,8 @@ async function create(user, body, meta) {
   if (!sources.includes(body.source)) throw new AppError('Choose a configured lead source', 422);
   const statuses = await activeStatuses();
   const status = body.status || (statuses.some((item) => item.key === 'fresh') ? 'fresh' : statuses[0]?.key);
-  await assertStatus(status);
   const leadRole = await assertLeadRole(body.leadRole);
+  await assertStatus(status, leadRole?.key || leadRole);
   const firm = await assertLeadFirm(body.firm);
   const phones = await preparePhones(body, general.countryCode);
   const existingPhone = await Lead.findOne({
@@ -1720,9 +1727,103 @@ async function ensureCallQueueTiers() {
   callQueueTierBackfilled = true;
 }
 
-/** Leads staff must dial today: assigned today (Asia/Kolkata) Fresh or due RNP. */
-async function todayCallQueue(user, query = {}) {
+function dialRankOf(lead) {
+  const fresh = lead?.status === 'fresh' || lead?.status === 'not_contacted';
+  if (lead?.fromSheet && fresh) return 0;
+  if (fresh) return 1;
+  if (lead?.status === 'rnp') return 3;
+  if (lead?.status === 'utc') return 4;
+  return 2;
+}
+
+function dialListTouchedToday(activity) {
+  if (DIAL_CALL_TYPES.includes(activity.type)) return true;
+  if (!STATUS_TOUCH_TYPES.includes(activity.type)) return false;
+  return isRealStatusTouch(activity);
+}
+
+async function callsTodayStaffIds(user, query) {
+  const selected = clean(query.staff);
+  if (selected) return [String(selected)];
+  if (user.role === 'STAFF') return [String(user._id)];
+  const people = await User.find({
+    deletedAt: null,
+    isActive: true,
+    role: { $in: ['STAFF', 'TEAM_LEADER'] },
+    ...staffScope(user),
+  }).select('_id').lean();
+  return people.map((person) => String(person._id));
+}
+
+async function loadCallsTodayRoster(todayKey) {
+  const doc = await SystemSetting.findOne({ key: CALLS_TODAY_ROSTER_KEY }).lean();
+  const value = doc?.value || {};
+  if (value.dateKey !== todayKey) return { dateKey: todayKey, byStaff: {} };
+  return { dateKey: todayKey, byStaff: value.byStaff || {} };
+}
+
+async function saveCallsTodayRoster(roster) {
+  await SystemSetting.updateOne(
+    { key: CALLS_TODAY_ROSTER_KEY },
+    { $set: { value: { dateKey: roster.dateKey, byStaff: roster.byStaff || {} } } },
+    { upsert: true },
+  );
+}
+
+/** First 120 for each staff: sheet Fresh, other Fresh, other untouched, RNP, UTC. */
+async function pickCallsTodayIds(staffIds, dailyTarget) {
+  const map = new Map(staffIds.map((id) => [String(id), []]));
+  if (!staffIds.length) return map;
   const { CALLS_TODAY_HOLD_STATUSES } = require('./dailyCapacity');
+  const mongoose = require('mongoose');
+  const objectIds = staffIds.map((id) => new mongoose.Types.ObjectId(id));
+  const untouchedIds = await untouchedLeadIds({
+    deletedAt: null,
+    assignedTo: { $in: objectIds },
+  });
+  const dialRank = {
+    $switch: {
+      branches: [
+        {
+          case: {
+            $and: [
+              { $eq: ['$fromSheet', true] },
+              { $in: ['$status', ['fresh', 'not_contacted']] },
+            ],
+          },
+          then: 0,
+        },
+        { case: { $in: ['$status', ['fresh', 'not_contacted']] }, then: 1 },
+        { case: { $eq: ['$status', 'rnp'] }, then: 3 },
+        { case: { $eq: ['$status', 'utc'] }, then: 4 },
+      ],
+      default: 2,
+    },
+  };
+  const rows = await Lead.aggregate([
+    {
+      $match: {
+        deletedAt: null,
+        assignedTo: { $in: objectIds },
+        $or: [
+          { status: { $in: CALLS_TODAY_HOLD_STATUSES } },
+          { _id: { $in: untouchedIds } },
+        ],
+      },
+    },
+    { $addFields: { dialRank } },
+    { $sort: { assignedTo: 1, dialRank: 1, priorityRank: -1, assignmentDate: -1, createdAt: -1 } },
+    { $group: { _id: '$assignedTo', leads: { $push: '$_id' } } },
+    { $project: { leads: { $slice: ['$leads', dailyTarget] } } },
+  ]);
+  rows.forEach((row) => {
+    map.set(String(row._id), (row.leads || []).map((id) => String(id)));
+  });
+  return map;
+}
+
+/** Up to 120 dials per staff, locked for the day. Called slots stay empty until tomorrow. New sheet leads still enter today. */
+async function todayCallQueue(user, query = {}) {
   const timezone = 'Asia/Kolkata';
   const todayKey = dateKeyOf(new Date(), timezone);
   const { start, end } = dayBounds(todayKey, timezone);
@@ -1752,26 +1853,41 @@ async function todayCallQueue(user, query = {}) {
     };
   }
 
-  // Stay on Calls Today until hold ends and lead returns to bucket (or status changes).
-  const base = {
-    deletedAt: null,
-    assignedTo: clean(query.staff) || { $ne: null },
-    status: { $in: CALLS_TODAY_HOLD_STATUSES },
-  };
-  const filter = await combine(base, leadScope(user));
-  const staffFilter = clean(query.staff) || { $ne: null };
+  // The 120 is locked once per staff per day. Calling some of them leaves those slots
+  // empty until the next day. A new Google Sheet lead still joins this list today.
+  const { DAILY_CALL_TARGET } = require('./dailyCapacity');
+  const dailyTarget = Number(DAILY_CALL_TARGET) || 120;
+  const staffIds = await callsTodayStaffIds(user, query);
+  const staffFilter = clean(query.staff) || (user.role === 'STAFF' ? user._id : { $ne: null });
+  const roster = await loadCallsTodayRoster(todayKey);
+  const missing = staffIds.filter((id) => !Array.isArray(roster.byStaff[id]?.ids));
+  if (missing.length) {
+    const picked = await pickCallsTodayIds(missing, dailyTarget);
+    missing.forEach((id) => {
+      roster.byStaff[id] = { ids: picked.get(id) || [] };
+    });
+  }
 
-  const [rows, total, highPriority, freshHold, rnpHold, utcHold, sheetToday] = await Promise.all([
-    Lead.find(filter)
-      // 1) inbound/sheet + priority · 2) Admin+ manual + priority · 3) other + priority
-      .sort({ callQueueTier: 1, fromSheet: -1, priorityRank: -1, assignmentDate: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .populate('assignedTo', 'name employeeId role')
-      .populate('team', 'name code')
-      .lean(),
-    Lead.countDocuments(filter),
-    Lead.countDocuments({ ...filter, priority: { $in: ['high', 'urgent'] } }),
+  const knownIds = staffIds.flatMap((id) => roster.byStaff[id]?.ids || []);
+  const [knownLeads, sheetLeads, touches, freshHold, rnpHold, utcHold, sheetToday] = await Promise.all([
+    knownIds.length
+      ? Lead.find({ _id: { $in: knownIds } }).select('_id assignedTo deletedAt fromSheet status priority').lean()
+      : [],
+    staffIds.length
+      ? Lead.find({
+        deletedAt: null,
+        assignedTo: { $in: staffIds },
+        fromSheet: true,
+        status: { $in: ['fresh', 'not_contacted'] },
+      }).select('_id assignedTo priorityRank assignmentDate createdAt').sort({ priorityRank: -1, assignmentDate: -1, createdAt: -1 }).lean()
+      : [],
+    knownIds.length
+      ? LeadActivity.find({
+        lead: { $in: knownIds },
+        at: { $gte: start, $lt: end },
+        type: { $in: [...STATUS_TOUCH_TYPES, ...DIAL_CALL_TYPES] },
+      }).select('lead actor type oldValue newValue').lean()
+      : [],
     Lead.countDocuments(await combine({
       deletedAt: null,
       assignedTo: staffFilter,
@@ -1795,6 +1911,92 @@ async function todayCallQueue(user, query = {}) {
     }, leadScope(user))),
   ]);
 
+  const knownById = new Map(knownLeads.map((lead) => [String(lead._id), lead]));
+  const calledByStaff = new Map(staffIds.map((id) => [id, new Set()]));
+  touches.forEach((activity) => {
+    if (!dialListTouchedToday(activity)) return;
+    const lead = knownById.get(String(activity.lead));
+    if (!lead) return;
+    const staffId = String(lead.assignedTo || '');
+    if (!activity.actor || String(activity.actor) !== staffId) return;
+    if (!calledByStaff.has(staffId)) return;
+    calledByStaff.get(staffId).add(String(lead._id));
+  });
+
+  const sheetByStaff = new Map(staffIds.map((id) => [id, []]));
+  sheetLeads.forEach((lead) => {
+    const staffId = String(lead.assignedTo || '');
+    if (!sheetByStaff.has(staffId)) return;
+    sheetByStaff.get(staffId).push(String(lead._id));
+  });
+
+  let rosterChanged = missing.length > 0;
+  staffIds.forEach((staffId) => {
+    const called = calledByStaff.get(staffId) || new Set();
+    const previous = (roster.byStaff[staffId]?.ids || []).map(String);
+    const kept = previous.filter((id) => {
+      const lead = knownById.get(id);
+      if (!lead || lead.deletedAt) return false;
+      if (String(lead.assignedTo || '') !== staffId) return false;
+      if (called.has(id)) return false;
+      return true;
+    });
+    const have = new Set(kept);
+    const incoming = (sheetByStaff.get(staffId) || []).filter((id) => !have.has(id) && !called.has(id));
+    const sheetFresh = new Set([...(sheetByStaff.get(staffId) || []), ...kept.filter((id) => {
+      const lead = knownById.get(id);
+      return lead && lead.fromSheet && (lead.status === 'fresh' || lead.status === 'not_contacted');
+    })]);
+    const merged = [...incoming, ...kept];
+    const sheets = [];
+    const rest = [];
+    merged.forEach((id) => {
+      if (sheetFresh.has(id)) sheets.push(id);
+      else rest.push(id);
+    });
+    const room = Math.max(0, dailyTarget - sheets.length);
+    const nextIds = [...sheets, ...rest.slice(0, room)].slice(0, dailyTarget);
+    const same = nextIds.length === previous.length && nextIds.every((id, index) => id === previous[index]);
+    if (!same) rosterChanged = true;
+    roster.byStaff[staffId] = { ids: nextIds };
+  });
+  if (rosterChanged) await saveCallsTodayRoster(roster);
+
+  const ordered = [];
+  staffIds.forEach((staffId) => {
+    (roster.byStaff[staffId]?.ids || []).forEach((id, index) => {
+      ordered.push({ id: String(id), staffId, index });
+    });
+  });
+  const pageIds = ordered.map((row) => row.id);
+  const pageDocs = pageIds.length
+    ? await Lead.find({ _id: { $in: pageIds } })
+      .populate('assignedTo', 'name employeeId role')
+      .populate('team', 'name code')
+      .lean()
+    : [];
+  const fullById = new Map(pageDocs.map((lead) => [String(lead._id), lead]));
+  ordered.sort((a, b) => {
+    const rankA = dialRankOf(fullById.get(a.id));
+    const rankB = dialRankOf(fullById.get(b.id));
+    if (rankA !== rankB) return rankA - rankB;
+    const priA = fullById.get(a.id)?.priorityRank || 0;
+    const priB = fullById.get(b.id)?.priorityRank || 0;
+    if (priA !== priB) return priB - priA;
+    return a.index - b.index;
+  });
+  const total = ordered.length;
+  const idOrder = ordered.slice(skip, skip + limit).map((row) => row.id);
+  const rows = idOrder.map((id) => fullById.get(String(id))).filter(Boolean);
+  const highPriority = ordered.filter((row) => {
+    const priority = fullById.get(row.id)?.priority;
+    return priority === 'high' || priority === 'urgent';
+  }).length;
+  const roomForAuto = staffIds.reduce((sum, staffId) => {
+    const count = roster.byStaff[staffId]?.ids?.length || 0;
+    return sum + Math.max(0, dailyTarget - count);
+  }, 0);
+
   return {
     data: rows.map(presentLead),
     meta: {
@@ -1809,7 +2011,8 @@ async function todayCallQueue(user, query = {}) {
         rnpHold,
         utcHold,
         sheetToday,
-        dailyTarget: 120,
+        dailyTarget,
+        roomForAuto,
         holdAssigned: false,
       },
     },

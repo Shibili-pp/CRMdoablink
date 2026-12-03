@@ -6,6 +6,10 @@ const { viewRange } = require('../utils/time');
 const { summarizeMoney } = require('../utils/revenue');
 const { POSITIVE_STATUSES, WON_STATUSES, CONNECTED_LEAD_STATUSES } = require('../config/constants');
 const { leaderboard } = require('./leaderboard');
+const { workingTodayRoster } = require('./assignAllow');
+const { AppError, paging, metaFor } = require('../utils/http');
+
+const SHEET_LIST_ROLES = ['ADMIN', 'SUPER_ADMIN', 'OWNER'];
 
 function leadFilter(user, range) {
   return { deletedAt: null, ...leadScope(user), createdAt: { $gte: range.start, $lt: range.end } };
@@ -92,7 +96,30 @@ async function build(user, query = {}) {
     teamPerformance(user, range),
     leaderboard(user, { period: boardPeriod, limit: 5, rangeStart: range.start.toISOString(), rangeEnd: range.end.toISOString() }).catch(() => ({ data: [] })),
   ]);
-  const cards = cardsFor(user.role, snapshot, range);
+  let cards = cardsFor(user.role, snapshot, range);
+  let workingToday = null;
+  if (SHEET_LIST_ROLES.includes(user.role)) {
+    const sheetTotal = await Lead.countDocuments({
+      deletedAt: null,
+      fromSheet: true,
+      createdAt: { $gte: range.start, $lt: range.end },
+    });
+    workingToday = await workingTodayRoster();
+    cards = cards.map((card) => (card.key === 'leads'
+      ? { ...card, value: sheetTotal, hint: 'Google Sheet', openSheet: true }
+      : card));
+    const workingCard = {
+      key: 'working',
+      label: 'Working today',
+      value: workingToday.count,
+      hint: 'Said yes when opening CRM',
+      openWorking: true,
+    };
+    const staffIndex = cards.findIndex((card) => card.key === 'staff');
+    cards = staffIndex >= 0
+      ? [...cards.slice(0, staffIndex + 1), workingCard, ...cards.slice(staffIndex + 1)]
+      : [...cards, workingCard];
+  }
   return {
     data: {
       role: user.role,
@@ -102,6 +129,7 @@ async function build(user, query = {}) {
       money: snapshot.money,
       conversion: snapshot.conversion,
       overdueFollowUps: snapshot.followOverdue,
+      workingToday,
       charts: {
         statuses: statuses.map((row) => ({ name: row._id, value: row.count })),
         sources: sources.map((row) => ({ name: row._id || 'Unknown', leads: row.leads, won: row.won })),
@@ -169,4 +197,43 @@ function cardsFor(role, snapshot, range) {
   ];
 }
 
-module.exports = { build };
+function sheetLeadFilter(range, query = {}) {
+  const filter = {
+    deletedAt: null,
+    fromSheet: true,
+    createdAt: { $gte: range.start, $lt: range.end },
+  };
+  if (query.leadRole) filter.leadRole = String(query.leadRole);
+  if (query.firm) filter.firm = String(query.firm);
+  return filter;
+}
+
+async function listSheetLeads(user, query = {}) {
+  if (!SHEET_LIST_ROLES.includes(user.role)) {
+    throw new AppError('Only Admin and above can open Google Sheet leads', 403);
+  }
+  const general = await getGeneral();
+  const range = viewRange(query, general.timezone);
+  const filter = sheetLeadFilter(range, query);
+  const { page, limit, skip } = paging(query);
+  const [rows, total] = await Promise.all([
+    Lead.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('assignedTo', 'name')
+      .select('leadCode name phone phoneNormalized leadRole firm status source assignedTo createdAt')
+      .lean(),
+    Lead.countDocuments(filter),
+  ]);
+  return {
+    data: rows.map((lead) => ({
+      ...lead,
+      id: String(lead._id),
+      assignedName: lead.assignedTo?.name || 'Not assigned',
+    })),
+    meta: { ...metaFor(page, limit, total), label: range.label },
+  };
+}
+
+module.exports = { build, listSheetLeads };

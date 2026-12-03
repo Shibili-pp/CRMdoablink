@@ -29,7 +29,7 @@ export default function OverduePopup() {
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 15000);
+    const timer = setInterval(load, 60000);
     return () => clearInterval(timer);
   }, [user?.id]);
 

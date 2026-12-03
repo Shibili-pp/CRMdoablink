@@ -563,6 +563,33 @@ async function loadAllowValue(timeZone) {
  * Yes → present for auto-assign (sheet + mix split among present only).
  * No → absent — no auto leads that day.
  */
+async function workingTodayRoster() {
+  const general = await getGeneral();
+  const timeZone = general.timezone || 'Asia/Kolkata';
+  const value = await loadAllowValue(timeZone);
+  const responses = value.responses || {};
+  const yesIds = Object.entries(responses)
+    .filter(([, row]) => row && row.working === true)
+    .map(([id]) => id);
+  const people = yesIds.length
+    ? await User.find({ _id: { $in: yesIds }, deletedAt: null }).select('name role employeeId').lean()
+    : [];
+  const byId = new Map(people.map((person) => [String(person._id), person]));
+  const staff = yesIds.map((id) => {
+    const person = byId.get(id);
+    const response = responses[id] || {};
+    return {
+      id,
+      name: person?.name || response.name || 'Staff',
+      role: person?.role || response.role || 'STAFF',
+      employeeId: person?.employeeId || '',
+      at: response.at || null,
+      saidYes: response.source !== 'owner_allow',
+    };
+  }).sort((left, right) => left.name.localeCompare(right.name));
+  return { dateKey: value.dateKey, count: staff.length, staff };
+}
+
 async function getMyWorkingToday(user) {
   if (!['STAFF', 'TEAM_LEADER'].includes(user.role)) {
     return {
@@ -719,4 +746,5 @@ module.exports = {
   status,
   getMyWorkingToday,
   setMyWorkingToday,
+  workingTodayRoster,
 };

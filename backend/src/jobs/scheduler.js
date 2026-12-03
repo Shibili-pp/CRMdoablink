@@ -41,7 +41,7 @@ function startJobs() {
       if (utcMoved.moved) console.log(`UTC to bucket: ${utcMoved.moved}`);
       const staleUntouched = await moveStaleUntouchedToBucket();
       if (staleUntouched.moved) {
-        console.log(`Untouched/Fresh/Not Contacted → bucket (3 working days): ${staleUntouched.moved}`);
+        console.log(`Untouched/Fresh → bucket: ${staleUntouched.moved}`);
       }
     } catch (error) {
       console.error('Reminder job failed:', error.message);

@@ -554,6 +554,8 @@ const statusSchema = new Schema({
   label: { type: String, required: true },
   category: { type: String, enum: ['open', 'positive', 'won', 'lost'], default: 'open' },
   sortOrder: { type: Number, default: 0 },
+  /** Managing clients that may use this status. Empty means every client (shared call statuses). */
+  clients: { type: [String], default: [] },
   isSystem: { type: Boolean, default: false },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });

@@ -477,6 +477,7 @@ module.exports = {
     category: Joi.string().valid('open', 'positive', 'won', 'lost').required(),
     sortOrder: Joi.number(),
     isActive: Joi.boolean(),
+    clients: Joi.array().items(Joi.string().max(60)).max(20),
   }),
   stageBody: Joi.object({
     key: Joi.string().max(60).required(),

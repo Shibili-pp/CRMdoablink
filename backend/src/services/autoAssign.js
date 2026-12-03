@@ -118,6 +118,24 @@ async function setCursor(leadRole, index) {
   );
 }
 
+/** Sheet leads ignore the open-lead cap and the 120 dial cap. Share by who has fewer sheet leads today. */
+function pickSheetStaff(eligible, todayCounts, cursor) {
+  if (!eligible.length) return null;
+  const span = eligible.length;
+  const ordered = eligible
+    .map((person, index) => ({
+      person,
+      today: todayCounts.get(String(person._id)) || 0,
+      rotate: (index - (cursor % span) + span) % span,
+    }))
+    .sort((a, b) => {
+      if (a.today !== b.today) return a.today - b.today;
+      if (a.rotate !== b.rotate) return a.rotate - b.rotate;
+      return String(a.person._id).localeCompare(String(b.person._id));
+    });
+  return ordered[0] || null;
+}
+
 function pickStaff(eligible, todayCounts, openCounts, cursor, dailyLeft = null) {
   if (!eligible.length) return null;
   const ordered = eligible
@@ -275,13 +293,10 @@ async function autoAssignSheetLeads(options = {}) {
 
     const staffIds = eligible.map((person) => person._id);
     const todayCounts = await todayAssignCounts(staffIds, leadRole, timeZone, now);
-    const openCounts = await openLeadCounts(staffIds);
-    const capacity = await autoCapacityByStaff(staffIds, timeZone, now);
-    const dailyLeft = new Map(capacity.remaining);
     let cursor = await getCursor(leadRole);
 
     for (const lead of group) {
-      const pick = pickStaff(eligible, todayCounts, openCounts, cursor, dailyLeft);
+      const pick = pickSheetStaff(eligible, todayCounts, cursor);
       if (!pick) {
         skipped += 1;
         continue;
@@ -299,8 +314,6 @@ async function autoAssignSheetLeads(options = {}) {
       byClient[leadRole].assigned += 1;
       const sid = String(pick.person._id);
       todayCounts.set(sid, (todayCounts.get(sid) || 0) + 1);
-      openCounts.set(sid, (openCounts.get(sid) || 0) + 1);
-      dailyLeft.set(sid, Math.max(0, (dailyLeft.get(sid) || 0) - 1));
       cursor = (eligible.findIndex((person) => String(person._id) === sid) + 1) % eligible.length;
     }
 

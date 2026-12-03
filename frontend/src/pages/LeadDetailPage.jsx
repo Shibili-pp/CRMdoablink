@@ -8,6 +8,7 @@ import FollowUpDateModal, { FOLLOWUP_GATE_STATUSES } from '../components/FollowU
 import LostReasonModal, { BUCKET_PARK_STATUSES } from '../components/LostReasonModal';
 import { Field, FirmBadge, PriorityBadge, Page, SkeletonRows, StatusBadge, LEAD_STATUS_COLORS, day, duration, money } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
+import { statusesForClient } from '../utils/statusClients';
 
 export default function LeadDetailPage() {
   const { id } = useParams();
@@ -34,7 +35,6 @@ export default function LeadDetailPage() {
   const [demoOutcomePrompt, setDemoOutcomePrompt] = useState(null);
   const [followUpPrompt, setFollowUpPrompt] = useState(null);
   const [parkPrompt, setParkPrompt] = useState(null);
-
   const load = () => {
     Promise.all([
       api.get(`/api/v1/leads/${id}`),
@@ -346,7 +346,7 @@ export default function LeadDetailPage() {
           <h3>Status</h3>
           <Field label="Update status">
             <select aria-label="Update status" value={lead.status} onChange={(event) => changeStatus(event.target.value)}>
-              {statuses.map((status) => {
+              {statusesForClient(statuses, lead.leadRole, lead.status).map((status) => {
                 const color = LEAD_STATUS_COLORS[status.key] || { bg: '#eef2f7', fg: '#334155' };
                 return <option key={status.key} value={status.key} style={{ background: color.bg, color: color.fg }}>{status.label}</option>;
               })}
