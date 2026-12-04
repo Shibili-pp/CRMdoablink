@@ -440,6 +440,8 @@ tr.lead-admin-manual td, tr.lead-admin-manual.clickable:hover td { background: #
 .alert-lock .modal { width: min(460px, 100%); }
 .hour-lock { z-index: 80; }
 .hour-lock .modal { width: min(640px, 100%); max-height: min(92vh, 820px); overflow: auto; }
+.morning-share-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; max-height: 360px; overflow: auto; }
+.morning-share-row { display: flex; gap: 10px; align-items: flex-start; }
 .hour-report { white-space: pre-wrap; background: #f4f7fb; border-radius: 12px; padding: 12px; font-size: 13px; margin: 10px 0; }
 .hour-checks { margin: 8px 0 12px; }
 .hour-short { color: #b45309; font-weight: 650; }

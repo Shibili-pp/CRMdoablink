@@ -58,8 +58,8 @@ export default function WorkingTodayPrompt() {
         <p className="muted">Daily check-in · {prompt.dateKey} · work from {prompt.workStart}</p>
         <h2 id="working-today-title">Are you working today?</h2>
         <p className="muted">
-          If you choose Yes, new sheet (inbound) leads and other auto-assign leads will be shared among staff who said Yes.
-          If you choose No, you will not get auto-assigned leads today.
+          Yes marks you for today’s share. Sheet leads stay in the bucket until 11:00, when Super Admin selects the working staff and clicks OK. They are then shared across that group, not given to the first person who says Yes.
+          No means you are left out of that share.
         </p>
         {!prompt.autoAssignOn && (
           <p className="muted">Auto-assign is currently OFF. You can still answer — leads start when Owner turns Auto-assign ON.</p>

@@ -263,6 +263,10 @@ router.get('/lead-assignments/allow', requireRoles('OWNER', 'SUPER_ADMIN'), acti
   const assignAllow = require('../services/assignAllow');
   return assignAllow.preview(req.user);
 }));
+router.get('/lead-assignments/morning-share', requireRoles('OWNER', 'SUPER_ADMIN'), action((req) => {
+  const assignAllow = require('../services/assignAllow');
+  return assignAllow.morningShareGate(req.user);
+}));
 router.get('/lead-assignments/allow-status', requirePermission('leads.assign'), action(async () => {
   const assignAllow = require('../services/assignAllow');
   return assignAllow.status();

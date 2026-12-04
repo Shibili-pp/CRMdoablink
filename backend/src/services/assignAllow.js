@@ -2,7 +2,7 @@ const { Lead, User, SystemSetting } = require('../models');
 const { AppError } = require('../utils/http');
 const { getGeneral } = require('./settings');
 const { staffOnLeave } = require('./org');
-const { dateKeyFromDate, dayBounds, weekdayIndex } = require('../utils/time');
+const { dateKeyFromDate, dayBounds, weekdayIndex, zonedParts } = require('../utils/time');
 const { DAILY_ASSIGN_SHARES } = require('../config/constants');
 const { autoCapacityByStaff } = require('./dailyCapacity');
 const autoAssign = require('./autoAssign');
@@ -199,13 +199,17 @@ async function setHoldAssignedMaster(user, enabled) {
   };
 }
 
+function officeReleased(value) {
+  return Boolean(value?.allowed) && value?.allowedBy?.source !== 'staff_checkin';
+}
+
 async function getTodayAllow(timeZone) {
   const general = timeZone ? { timezone: timeZone } : await getGeneral();
   const tz = general.timezone || 'Asia/Kolkata';
   const today = dateKeyFromDate(new Date(), tz);
   const doc = await getAllowDoc();
   const value = doc?.value || null;
-  if (!value || value.dateKey !== today || !value.allowed) {
+  if (!value || value.dateKey !== today || !officeReleased(value)) {
     return {
       allowed: false,
       dateKey: today,
@@ -243,7 +247,6 @@ async function listAssignableStaff(now, onLeave) {
     deletedAt: null,
     isActive: true,
     role: { $in: ['STAFF', 'TEAM_LEADER'] },
-    managingClients: { $exists: true, $ne: [] },
   }).select('name role team branch employeeId workStart workEnd managingClients employmentStatus maxLeadAllocation autoAssignApplicable').lean();
 
   return staff
@@ -388,7 +391,8 @@ async function preview(user) {
   const timeZone = general.timezone || 'Asia/Kolkata';
   const now = new Date();
   const onLeave = await staffOnLeave(now);
-  const allow = await getTodayAllow(timeZone);
+  const storedAllow = await loadAllowValue(timeZone);
+  const allow = { ...storedAllow, allowed: officeReleased(storedAllow) };
   const staff = await listAssignableStaff(now, onLeave);
   const buckets = await bucketCounts();
   const dailyTarget = Number(DAILY_ASSIGN_SHARES.dailyTarget) || 120;
@@ -396,7 +400,7 @@ async function preview(user) {
   const presentForPlan = staff.filter((person) => (
     allow.allowed
       ? allow.presentStaffIds.includes(person.id)
-      : person.presentDefault
+      : Boolean(allow.responses?.[person.id]?.working) && !person.onLeave
   ));
   const presentIds = presentForPlan.map((person) => person.id);
   const capacity = await autoCapacityByStaff(presentIds, timeZone, now);
@@ -414,7 +418,9 @@ async function preview(user) {
   const responses = allow.responses || {};
   const rows = staff.map((person) => ({
     ...person,
-    present: allow.allowed ? allow.presentStaffIds.includes(person.id) : person.presentDefault,
+    present: allow.allowed
+      ? allow.presentStaffIds.includes(person.id)
+      : Boolean(responses[person.id]?.working) && !person.onLeave,
     selfCheck: responses[person.id]?.working == null
       ? null
       : Boolean(responses[person.id].working),
@@ -457,6 +463,13 @@ async function allowAndAssign(user, body = {}) {
   const general = await getGeneral();
   const timeZone = general.timezone || 'Asia/Kolkata';
   const now = new Date();
+  const parts = zonedParts(now, timeZone);
+  if (weekdayIndex(now, timeZone) === 0) {
+    throw new AppError('Sunday is not a working day. Sheet leads are not shared today.', 422);
+  }
+  if (parts.hour < 11) {
+    throw new AppError('Morning share opens at 11:00. Sheet leads stay in the bucket until then, so the first person who says Yes does not take all of them.', 422);
+  }
   const today = dateKeyFromDate(now, timeZone);
   const onLeave = await staffOnLeave(now);
   const staff = await listAssignableStaff(now, onLeave);
@@ -521,7 +534,7 @@ async function allowAndAssign(user, body = {}) {
       allow: await getTodayAllow(timeZone),
       result,
     },
-    message: `Assigning allowed for ${presentStaffIds.length} present staff. Assigned ${(result.assigned || 0)} lead(s). New sheet leads today will auto-share to these staff.`,
+    message: `Shared today’s sheet leads across ${presentStaffIds.length} working staff. Assigned ${(result.assigned || 0)} lead(s). New sheet leads today keep going to this same group.`,
   };
 }
 
@@ -670,31 +683,30 @@ async function setMyWorkingToday(user, body = {}) {
     role: user.role,
   };
 
-  if (working) {
-    present.add(sid);
-    absent.delete(sid);
-  } else {
-    present.delete(sid);
-    absent.add(sid);
+  // Before Super Admin releases the morning share, Yes/No only builds the suggested list.
+  // It must not assign sheet leads, or the first Yes would take every lead waiting in the bucket.
+  if (!value.allowed) {
+    if (working) {
+      present.add(sid);
+      absent.delete(sid);
+    } else {
+      present.delete(sid);
+      absent.add(sid);
+    }
   }
 
   const presentStaffIds = [...present];
   const absentStaffIds = [...absent];
   const next = {
     dateKey: value.dateKey,
-    allowed: working ? true : (value.allowed || presentStaffIds.length > 0),
-    allowedAt: value.allowedAt || (working ? now.toISOString() : null),
-    allowedBy: value.allowedBy || (working
-      ? { id: sid, name: user.name, role: user.role, source: 'staff_checkin' }
-      : null),
+    allowed: Boolean(value.allowed),
+    allowedAt: value.allowedAt || null,
+    allowedBy: value.allowedBy || null,
     presentStaffIds,
     absentStaffIds,
     responses,
     morningRunAt: value.morningRunAt || null,
   };
-
-  // Keep day allowed if anyone is present.
-  if (presentStaffIds.length) next.allowed = true;
 
   await SystemSetting.updateOne(
     { key: SETTING_KEY },
@@ -702,33 +714,42 @@ async function setMyWorkingToday(user, body = {}) {
     { upsert: true },
   );
 
-  let result = null;
   const autoOn = await isAutoAssignOn();
-  if (working && autoOn && presentStaffIds.length) {
-    result = await autoAssign.runDailyAutoAssign({
-      presentStaffIds,
-      ignoreWorkHours: true,
-      requireAllow: false,
-    });
-    next.morningRunAt = new Date().toISOString();
-    await SystemSetting.updateOne({ key: SETTING_KEY }, { value: next });
-  }
-
   return {
     data: {
       working,
       dateKey: next.dateKey,
       presentCount: presentStaffIds.length,
       autoAssignOn: autoOn,
-      canReceiveLeads: Boolean(working && autoOn),
-      assigned: result?.assigned || 0,
-      result,
+      canReceiveLeads: Boolean(working && autoOn && value.allowed),
+      assigned: 0,
+      released: Boolean(value.allowed),
     },
     message: working
-      ? (autoOn
-        ? `You are working today. Sheet and bucket leads will split among ${presentStaffIds.length} present staff.${result?.assigned ? ` Assigned ${result.assigned} lead(s) now.` : ''}`
-        : 'You are working today. Auto-assign is OFF — ask Owner to turn it ON to receive leads.')
-      : 'Marked not working today. You will not receive auto-assigned leads.',
+      ? 'You are marked working today. Sheet leads stay in the bucket until 11:00, when Super Admin selects the working staff and clicks OK. They are then shared across that group.'
+      : 'Marked not working today. You will not be included when the morning leads are shared.',
+  };
+}
+
+/** From 11:00, Owner / Super Admin must pick the working staff before sheet leads move. */
+async function morningShareGate(user) {
+  if (!['OWNER', 'SUPER_ADMIN'].includes(user.role)) {
+    return { data: { show: false } };
+  }
+  const general = await getGeneral();
+  const timeZone = general.timezone || 'Asia/Kolkata';
+  const now = new Date();
+  const weekday = weekdayIndex(now, timeZone);
+  const parts = zonedParts(now, timeZone);
+  const value = await loadAllowValue(timeZone);
+  const started = parts.hour >= 11;
+  return {
+    data: {
+      show: weekday !== 0 && started && !officeReleased(value),
+      dateKey: value.dateKey,
+      timezone: timeZone,
+      released: Boolean(value.allowed),
+    },
   };
 }
 
@@ -747,4 +768,5 @@ module.exports = {
   getMyWorkingToday,
   setMyWorkingToday,
   workingTodayRoster,
+  morningShareGate,
 };

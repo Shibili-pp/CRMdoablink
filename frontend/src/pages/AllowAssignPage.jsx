@@ -79,12 +79,12 @@ export default function AllowAssignPage() {
   return (
     <Page
       title="Allow assigning"
-      subtitle="Staff answer “Are you working today?” when they open CRM (morning). Only Yes staff get auto leads — sheet + mix split among them. You can still override present list here. Target 120 after holds + sheet."
+      subtitle="At 11:00, select who is working and click OK. Sheet leads waiting since morning are shared across that group. The first person who says Yes does not take all of them."
       actions={(
         <>
           <button className="btn secondary" type="button" onClick={load} disabled={loading || saving}>Refresh</button>
           <button className="btn" type="button" onClick={allowAssign} disabled={loading || saving || !masterOn || !presentIds.length}>
-            {saving ? 'Assigning…' : (allow?.allowed ? 'Allow & assign again' : 'Allow assigning')}
+            {saving ? 'Sharing…' : (allow?.allowed ? 'Share again' : 'OK, share leads')}
           </button>
         </>
       )}
@@ -109,14 +109,14 @@ export default function AllowAssignPage() {
         </p>
         {allow?.allowed ? (
           <p>
-            <Badge tone="success">Allowed today</Badge>
+            <Badge tone="success">Shared today</Badge>
             {' '}
             {allow.dateKey}
             {allow.allowedBy?.name ? ` · by ${allow.allowedBy.name}` : ''}
             {allow.morningRunAt ? ` · last run ${new Date(allow.morningRunAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ''}
           </p>
         ) : (
-          <p><Badge tone="danger">Not allowed yet</Badge> Auto-assign waits until you allow for {allow?.dateKey || 'today'}.</p>
+          <p><Badge tone="warning">Waiting for 11:00 share</Badge> Sheet leads stay in the bucket until you select the working staff and click OK.</p>
         )}
         {shares && (
           <p className="muted" style={{ marginTop: 8 }}>
@@ -129,8 +129,9 @@ export default function AllowAssignPage() {
       </div>
 
       <div className="reassign-bar">
-        <button className="btn secondary" type="button" onClick={() => setAllPresent(true)}>Mark all present</button>
-        <button className="btn secondary" type="button" onClick={() => setAllPresent(false)}>Mark all absent</button>
+        <button className="btn secondary" type="button" onClick={() => setStaff((rows) => rows.map((row) => ({ ...row, present: row.selfCheck === true && !row.onLeave })))}>Select all working</button>
+        <button className="btn secondary" type="button" onClick={() => setAllPresent(true)}>Select all staff</button>
+        <button className="btn secondary" type="button" onClick={() => setAllPresent(false)}>Clear</button>
         <span className="muted">{presentIds.length} present · leave rows stay absent</span>
       </div>
 
@@ -161,6 +162,7 @@ export default function AllowAssignPage() {
               {row.selfCheck === false ? <Badge tone="danger"> Off</Badge> : null}
               {row.selfCheck == null && !row.onLeave ? <Badge tone="warning"> Pending</Badge> : null}
               {row.autoAssignApplicable === false ? <Badge tone="danger"> Auto N/A</Badge> : null}
+              {!(row.managingClients || []).length ? <Badge tone="warning"> No client</Badge> : null}
             </span>
           ) },
           { key: 'role', label: 'Role', render: (row) => row.role === 'TEAM_LEADER' ? 'Team leader' : 'Staff' },

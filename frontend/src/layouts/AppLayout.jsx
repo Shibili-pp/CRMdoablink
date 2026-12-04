@@ -10,6 +10,7 @@ import { API_URL } from '../api/config';
 import HourlyLock from '../components/HourlyLock';
 import OverduePopup from '../components/OverduePopup';
 import WorkingTodayPrompt from '../components/WorkingTodayPrompt';
+import MorningSharePrompt from '../components/MorningSharePrompt';
 import { NAV } from '../constants/nav';
 import { messageFrom, useApp } from '../context/AppContext';
 
@@ -343,6 +344,8 @@ export default function AppLayout() {
         </div>
         <OverduePopup />
         <HourlyLock />
+        <WorkingTodayPrompt />
+        <MorningSharePrompt />
       </div>
     </div>
   );
