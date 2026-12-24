@@ -18,36 +18,58 @@ async function leaderboard(user, query) {
   if (query.team && isElevated(user)) staffFilter.team = query.team;
   const people = await User.find(staffFilter).select('name team branch').populate('team', 'name').lean();
   const weights = await getWeights();
+  // One grouped query per collection for everyone, instead of eight queries per person.
+  const ids = people.map((person) => person._id);
+  const inRange = { $gte: range.start, $lt: range.end };
+  const countIf = (condition) => ({ $sum: { $cond: [condition, 1, 0] } });
+  const byId = (list) => new Map(list.map((row) => [String(row._id), row]));
+  const [callRows, followRows, leadRows, demoRows, paymentRows, targetRows] = await Promise.all([
+    CallLog.aggregate([
+      { $match: { staff: { $in: ids }, startedAt: inRange } },
+      { $group: {
+        _id: '$staff',
+        total: { $sum: 1 },
+        connected: countIf({ $eq: ['$status', 'connected'] }),
+        duration: { $sum: '$durationSeconds' },
+      } },
+    ]),
+    FollowUp.aggregate([
+      { $match: { assignedTo: { $in: ids }, status: 'completed', completedAt: inRange } },
+      { $group: { _id: '$assignedTo', total: { $sum: 1 }, onTime: countIf('$completedOnTime') } },
+    ]),
+    Lead.aggregate([
+      { $match: { deletedAt: null, assignedTo: { $in: ids } } },
+      { $group: {
+        _id: '$assignedTo',
+        total: { $sum: 1 },
+        won: countIf({ $and: [
+          { $in: ['$status', WON_STATUSES] },
+          { $gte: ['$statusChangedAt', range.start] },
+          { $lt: ['$statusChangedAt', range.end] },
+        ] }),
+        positive: countIf({ $in: ['$status', POSITIVE_STATUSES] }),
+      } },
+    ]),
+    LeadActivity.aggregate([
+      { $match: { actor: { $in: ids }, type: 'demo_completed', at: inRange } },
+      { $group: { _id: '$actor', total: { $sum: 1 } } },
+    ]),
+    Payment.aggregate([
+      { $match: { staff: { $in: ids }, paidAt: inRange } },
+      { $group: { _id: '$staff', total: { $sum: '$amount' } } },
+    ]),
+    Target.find({ isActive: true, staff: { $in: ids } }),
+  ]);
+  const callsBy = byId(callRows);
+  const followsBy = byId(followRows);
+  const leadsBy = byId(leadRows);
+  const demosBy = byId(demoRows);
+  const paymentsBy = byId(paymentRows);
   const rows = [];
   for (const person of people) {
-    const [calls, followups, leads, won, positive, demos, payments, targets] = await Promise.all([
-      CallLog.aggregate([
-        { $match: { staff: person._id, startedAt: { $gte: range.start, $lt: range.end } } },
-        { $group: {
-          _id: null,
-          total: { $sum: 1 },
-          connected: { $sum: { $cond: [{ $eq: ['$status', 'connected'] }, 1, 0] } },
-          duration: { $sum: '$durationSeconds' },
-        } },
-      ]),
-      FollowUp.aggregate([
-        { $match: { assignedTo: person._id, status: 'completed', completedAt: { $gte: range.start, $lt: range.end } } },
-        { $group: {
-          _id: null,
-          total: { $sum: 1 },
-          onTime: { $sum: { $cond: ['$completedOnTime', 1, 0] } },
-        } },
-      ]),
-      Lead.countDocuments({ deletedAt: null, assignedTo: person._id }),
-      Lead.countDocuments({ deletedAt: null, assignedTo: person._id, status: { $in: WON_STATUSES }, statusChangedAt: { $gte: range.start, $lt: range.end } }),
-      Lead.countDocuments({ deletedAt: null, assignedTo: person._id, status: { $in: POSITIVE_STATUSES } }),
-      LeadActivity.countDocuments({ actor: person._id, type: 'demo_completed', at: { $gte: range.start, $lt: range.end } }),
-      Payment.aggregate([
-        { $match: { staff: person._id, paidAt: { $gte: range.start, $lt: range.end } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } },
-      ]),
-      Target.find({ isActive: true, staff: person._id }),
-    ]);
+    const key = String(person._id);
+    const targets = targetRows.filter((target) => String(target.staff?._id || target.staff) === key);
+    const leadRow = leadsBy.get(key) || { total: 0, won: 0, positive: 0 };
     let targetAchievement = 0;
     if (targets.length) {
       const progresses = [];
@@ -57,14 +79,14 @@ async function leaderboard(user, query) {
       }
       targetAchievement = progresses.reduce((sum, value) => sum + value, 0) / progresses.length;
     }
-    const follow = followups[0] || { total: 0, onTime: 0 };
-    const call = calls[0] || { total: 0, connected: 0, duration: 0 };
+    const follow = followsBy.get(key) || { total: 0, onTime: 0 };
+    const call = callsBy.get(key) || { total: 0, connected: 0, duration: 0 };
     const metrics = {
-      revenueCollected: payments[0]?.total || 0,
-      successfulSales: won,
-      conversionRate: leads ? (won / leads) * 100 : 0,
-      positiveLeads: positive,
-      demosCompleted: demos,
+      revenueCollected: paymentsBy.get(key)?.total || 0,
+      successfulSales: leadRow.won,
+      conversionRate: leadRow.total ? (leadRow.won / leadRow.total) * 100 : 0,
+      positiveLeads: leadRow.positive,
+      demosCompleted: demosBy.get(key)?.total || 0,
       connectedCalls: call.connected,
       talkTimeSeconds: call.duration,
       totalCalls: call.total,

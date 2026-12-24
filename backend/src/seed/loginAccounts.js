@@ -11,8 +11,21 @@ const LOGINS = [
 ];
 
 async function ensureLoginAccounts() {
-  const passwordHash = await bcrypt.hash('1234567', 10);
-  for (const spec of LOGINS) {
+  const production = process.env.NODE_ENV === 'production';
+  let logins = LOGINS;
+  let password = '1234567';
+  if (production) {
+    // Never add default accounts to a database that already has users.
+    if (await User.exists({ deletedAt: null })) return;
+    password = process.env.INITIAL_OWNER_PASSWORD || '';
+    if (password.length < 10) {
+      console.warn('No users yet. Set INITIAL_OWNER_PASSWORD (10+ characters) to create the owner account.');
+      return;
+    }
+    logins = LOGINS.filter((spec) => spec.role === 'OWNER');
+  }
+  const passwordHash = await bcrypt.hash(password, 10);
+  for (const spec of logins) {
     const existing = await User.findOne({ username: spec.username, deletedAt: null });
     if (existing) {
       if (existing.isDemo) {
