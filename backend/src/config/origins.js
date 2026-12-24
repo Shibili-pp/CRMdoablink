@@ -16,7 +16,7 @@ function isAllowedOrigin(origin) {
   }
   if (url.protocol === 'http:' && url.hostname === 'localhost') return true;
   if (url.protocol !== 'https:') return false;
-  return url.hostname === 'crmorbit.doablink.workers.dev' || url.hostname.endsWith('.pages.dev');
+  return url.hostname === 'crmorbit.doablink.workers.dev';
 }
 
 function corsOrigin(origin, callback) {
