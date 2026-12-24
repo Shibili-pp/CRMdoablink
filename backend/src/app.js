@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
@@ -14,6 +15,10 @@ const openapi = require('./docs/openapi');
 
 function limitKey(req) {
   const header = req.headers.authorization || '';
+  // Each Android device gets its own allowance, even on shared office Wi-Fi.
+  if (header.startsWith('Bearer dev_')) {
+    return `device:${crypto.createHash('sha256').update(header.slice(7)).digest('hex')}`;
+  }
   if (header.startsWith('Bearer ')) {
     try {
       const part = header.slice(7).split('.')[1];
@@ -37,14 +42,20 @@ function createApp() {
   if (process.env.NODE_ENV !== 'test') {
     app.use(morgan('dev'));
     const limitMessage = { success: false, message: 'The server is busy. Wait a moment and try again.', data: null };
-    const loginLimiter = rateLimit({
+    // Only failed sign-ins count. An office shares one IP, so count per username too.
+    const loginOptions = {
       windowMs: 15 * 60 * 1000,
-      max: 60,
       standardHeaders: true,
       legacyHeaders: false,
-      keyGenerator: limitKey,
-      message: limitMessage,
+      skipSuccessfulRequests: true,
+      message: { success: false, message: 'Too many failed sign-in attempts. Wait 15 minutes and try again.', data: null },
+    };
+    const loginLimiter = rateLimit({
+      ...loginOptions,
+      max: 10,
+      keyGenerator: (req) => `${req.ip}:${String(req.body?.username || '').trim().toLowerCase()}`,
     });
+    const officeLoginLimiter = rateLimit({ ...loginOptions, max: 200, keyGenerator: (req) => req.ip || 'unknown' });
     const apiLimiter = rateLimit({
       windowMs: 15 * 60 * 1000,
       max: 4000,
@@ -53,7 +64,7 @@ function createApp() {
       keyGenerator: limitKey,
       message: limitMessage,
     });
-    app.use('/api/v1/auth/login', loginLimiter);
+    app.use('/api/v1/auth/login', officeLoginLimiter, loginLimiter);
     app.use('/api/', apiLimiter);
   }
   app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openapi));

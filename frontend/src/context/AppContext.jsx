@@ -20,6 +20,12 @@ export function AppProvider({ children }) {
   });
 
   useEffect(() => {
+    const signedOut = () => setUser(null);
+    window.addEventListener('orbit:signed-out', signedOut);
+    return () => window.removeEventListener('orbit:signed-out', signedOut);
+  }, []);
+
+  useEffect(() => {
     const token = getToken();
     if (!token) {
       setReady(true);

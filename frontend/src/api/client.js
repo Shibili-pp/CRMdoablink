@@ -43,7 +43,11 @@ api.interceptors.response.use(
         original.headers.Authorization = `Bearer ${token}`;
         return api(original);
       } catch (refreshError) {
-        setToken('');
+        // Sign out only when the server rejects the session, not on a network error.
+        if ([401, 403].includes(refreshError.response?.status)) {
+          setToken('');
+          window.dispatchEvent(new Event('orbit:signed-out'));
+        }
       }
     }
     return Promise.reject(error);

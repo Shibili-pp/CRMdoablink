@@ -12,10 +12,24 @@ const { moveUtcToBucketAfterWork } = require('../services/utc');
 const { moveStaleUntouchedToBucket } = require('../services/freshAging');
 const { zonedParts, dateKeyFromDate, addCalendarDays } = require('../utils/time');
 
+// Skips a run while the previous one of the same job is still working.
+function every(expression, task) {
+  let running = false;
+  cron.schedule(expression, async () => {
+    if (running) return;
+    running = true;
+    try {
+      await task();
+    } finally {
+      running = false;
+    }
+  });
+}
+
 function startJobs() {
   if (process.env.NODE_ENV === 'test' || process.env.DISABLE_JOBS === 'true') return;
   // Sunday force OFF / Monday restore ON for auto-assign master switch (Asia/Kolkata).
-  cron.schedule('2 * * * *', async () => {
+  every('2 * * * *', async () => {
     try {
       const master = await applyWeekendAutoAssignRule();
       if (master.sundayOff && master.resumeMonday) {
@@ -27,7 +41,7 @@ function startJobs() {
       console.error('Auto-assign weekend rule failed:', error.message);
     }
   });
-  cron.schedule('*/5 * * * *', async () => {
+  every('*/5 * * * *', async () => {
     try {
       await processReminders();
       await scan();
@@ -47,14 +61,14 @@ function startJobs() {
       console.error('Reminder job failed:', error.message);
     }
   });
-  cron.schedule('*/3 * * * *', async () => {
+  every('*/3 * * * *', async () => {
     try {
       await syncAllEnabled();
     } catch (error) {
       console.error('Google Sheet sync failed:', error.message);
     }
   });
-  cron.schedule('*/2 * * * *', async () => {
+  every('*/2 * * * *', async () => {
     try {
       // After Owner/SA allow today: only continuous sheet leads to present staff (no re-permission).
       const sheet = await autoAssignSheetLeads({ requireAllow: true });
@@ -64,7 +78,7 @@ function startJobs() {
       console.error('Auto-assign job failed:', error.message);
     }
   });
-  cron.schedule('5 * * * *', async () => {
+  every('5 * * * *', async () => {
     try {
       const general = await getGeneral();
       const now = new Date();
