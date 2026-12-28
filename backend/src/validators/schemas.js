@@ -125,6 +125,22 @@ const pipelinePatch = Joi.object({
   cancelReason: Joi.string().trim().min(3).max(500).allow('', null),
 });
 
+const callEvent = Joi.object({
+  androidEventId: Joi.string().max(120).required(),
+  phone: Joi.string().required(),
+  callType: Joi.string().valid(...CALL_TYPES).required(),
+  startedAt: date.required(),
+  durationSeconds: Joi.number().min(0),
+  status: Joi.string().valid(...CALL_STATUSES),
+  contactName: Joi.string().max(120).truncate().allow(''),
+  provider: Joi.string().max(40).allow(''),
+  providerCallId: Joi.string().max(120).allow(''),
+  recordingId: Joi.string().allow(''),
+  recordingProvider: Joi.string().allow(''),
+  recordingReference: Joi.string().allow(''),
+  recordingStatus: Joi.string().valid('available', 'pending', 'unavailable', 'restricted'),
+});
+
 module.exports = {
   query,
   idParam,
@@ -320,22 +336,10 @@ module.exports = {
     contactsPermission: Joi.string().valid('granted', 'denied', 'unknown'),
     notificationPermission: Joi.string().valid('granted', 'denied', 'unknown'),
   }),
+  // Checked one by one in syncCalls, so a single bad entry does not reject the whole group.
+  callEvent,
   callSync: Joi.object({
-    events: Joi.array().items(Joi.object({
-      androidEventId: Joi.string().max(120).required(),
-      phone: Joi.string().required(),
-      callType: Joi.string().valid(...CALL_TYPES).required(),
-      startedAt: date.required(),
-      durationSeconds: Joi.number().min(0),
-      status: Joi.string().valid(...CALL_STATUSES),
-      contactName: Joi.string().max(120).allow(''),
-      provider: Joi.string().max(40).allow(''),
-      providerCallId: Joi.string().max(120).allow(''),
-      recordingId: Joi.string().allow(''),
-      recordingProvider: Joi.string().allow(''),
-      recordingReference: Joi.string().allow(''),
-      recordingStatus: Joi.string().valid('available', 'pending', 'unavailable', 'restricted'),
-    })).min(1).max(500).required(),
+    events: Joi.array().items(Joi.object().unknown(true)).min(1).max(500).required(),
   }),
   contactSync: Joi.object({
     contacts: Joi.array().items(Joi.object({

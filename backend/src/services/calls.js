@@ -1,7 +1,7 @@
 const ExcelJS = require('exceljs');
 const mongoose = require('mongoose');
 const {
-  AndroidDevice, CallLog, CallRecording, CustomLeadStatus, DialRequest, SyncedContact, SyncBatch, Lead, User, FollowUp,
+  AndroidDevice, CallLog, CallRecording, CustomLeadStatus, DialRequest, SyncedContact, SyncBatch, Lead, LeadActivity, User, FollowUp,
 } = require('../models');
 const { AppError, paging, metaFor, escapeRegex, sortFrom } = require('../utils/http');
 const { normalizePhone, isValidPhone, formatPhone } = require('../utils/phone');
@@ -16,6 +16,7 @@ const { recordScope, leadScope, combine, isElevated, hasPermission } = require('
 const { nextLeadCode } = require('./leads');
 const recordingStore = require('./recordingStore');
 const wasted = require('./wasted');
+const { callEvent } = require('../validators/schemas');
 const { COMPANY } = require('../config/constants');
 
 function presentCall(call) {
@@ -149,6 +150,46 @@ async function findLeadMatches(phoneNormalized) {
   }).select('_id leadCode name phoneNormalized').lean();
 }
 
+/** Lead matches for many numbers in one query. Returns a function that gives the match for one number. */
+async function leadMatcher(phones) {
+  const wanted = [...new Set(phones)];
+  const leads = wanted.length
+    ? await Lead.find({
+      deletedAt: null,
+      $or: [{ phoneNormalized: { $in: wanted } }, { alternatePhoneNormalized: { $in: wanted } }],
+    }).select('_id phoneNormalized alternatePhoneNormalized firstContactAt').lean()
+    : [];
+  const byPhone = new Map();
+  leads.forEach((lead) => {
+    new Set([lead.phoneNormalized, lead.alternatePhoneNormalized].filter(Boolean)).forEach((phone) => {
+      if (!byPhone.has(phone)) byPhone.set(phone, []);
+      byPhone.get(phone).push(lead);
+    });
+  });
+  return (phone) => {
+    const rows = byPhone.get(phone) || [];
+    return { ...classifyLeadMatch(rows), lead: rows.length === 1 ? rows[0] : null };
+  };
+}
+
+function callActivities(call, first, sourceLabel) {
+  const minutes = Math.round((call.durationSeconds || 0) / 60);
+  const rows = [{
+    type: first ? 'first_call' : (call.callType === 'incoming' ? 'incoming_call' : 'outgoing_call'),
+    description: `${sourceLabel}: ${call.callType} call, ${minutes} min, ${call.status}`,
+    metadata: { callId: call.id, dataSource: call.dataSource, durationSeconds: call.durationSeconds },
+  }];
+  if (call.status === 'connected') {
+    rows.push({
+      type: 'call_connected',
+      description: `${sourceLabel}. Connected for ${minutes} min`,
+      metadata: { callId: call.id, dataSource: call.dataSource },
+    });
+  }
+  return rows;
+}
+
+/** Saves one call entered by hand or by the demo seed. Phone calls are saved in groups by syncCalls. */
 async function recordCall({ staff, device, payload, dataSource, actor }) {
   const general = await getGeneral();
   const phoneNormalized = normalizePhone(payload.phone, general.countryCode);
@@ -157,10 +198,6 @@ async function recordCall({ staff, device, payload, dataSource, actor }) {
   }
   const startedAt = new Date(payload.startedAt);
   if (Number.isNaN(startedAt.getTime())) return { ok: false, message: 'Invalid call time' };
-  // Reinstalling the app can give the same phone a new device id, and it then sends its recent calls again.
-  if (dataSource === 'android_sync' && await CallLog.exists({
-    phoneNormalized, startedAt, callType: payload.callType, dataSource, device: { $ne: device?._id },
-  })) return { ok: true, duplicate: true, matchStatus: 'unmatched' };
   let leadId = null;
   let matchStatus = 'unmatched';
   let candidateLeadIds = [];
@@ -208,7 +245,6 @@ async function recordCall({ staff, device, payload, dataSource, actor }) {
       provider: payload.provider || payload.recordingProvider || '',
       providerCallId: payload.providerCallId || payload.androidEventId || '',
       recordingId: payload.recordingId || '',
-      syncedAt: dataSource === 'android_sync' ? new Date() : undefined,
       enteredBy: actor?._id,
       isDemo: dataSource === 'demo_seed',
     });
@@ -218,37 +254,12 @@ async function recordCall({ staff, device, payload, dataSource, actor }) {
       lead.lastContactedAt = startedAt;
       if (!lead.firstContactAt || startedAt < lead.firstContactAt) lead.firstContactAt = startedAt;
       await lead.save();
-      const sourceLabel = dataSource === 'android_sync'
-        ? 'Verified Android call log'
-        : dataSource === 'demo_seed'
-          ? 'Demo seed call record, not a device-verified Android log'
-          : 'Manually entered call';
-      await addActivity({
-        lead,
-        type: first ? 'first_call' : (payload.callType === 'incoming' ? 'incoming_call' : 'outgoing_call'),
-        actor: staff,
-        description: `${sourceLabel}: ${payload.callType} call, ${Math.round((call.durationSeconds || 0) / 60)} min, ${call.status}`,
-        metadata: { callId: call.id, dataSource, durationSeconds: call.durationSeconds },
-      });
-      if (call.status === 'connected') {
-        await addActivity({
-          lead, type: 'call_connected', actor: staff,
-          description: `${sourceLabel}. Connected for ${Math.round((call.durationSeconds || 0) / 60)} min`,
-          metadata: { callId: call.id, dataSource },
-        });
+      const sourceLabel = dataSource === 'demo_seed'
+        ? 'Demo seed call record, not a device-verified Android log'
+        : 'Manually entered call';
+      for (const row of callActivities(call, first, sourceLabel)) {
+        await addActivity({ lead, actor: staff, ...row });
       }
-    }
-    if (dataSource === 'android_sync') {
-      await DialRequest.findOneAndUpdate(
-        {
-          staff: staff._id,
-          phoneNormalized,
-          status: { $in: ['pending', 'dialing'] },
-          createdAt: { $gte: new Date(Date.now() - 3 * 60 * 60 * 1000) },
-        },
-        { status: 'completed', completedAt: new Date(), androidEventId: payload.androidEventId || '' },
-        { sort: { createdAt: 1 } }
-      );
     }
     let recording = null;
     if (payload.recordingId) {
@@ -305,41 +316,200 @@ async function saveRecording({ recordingId, provider, call, lead, staff, device,
   return doc;
 }
 
+/** Saves the calls together and returns the rows this request really added. */
+async function insertCalls(rows, onError) {
+  if (!rows.length) return [];
+  try {
+    await CallLog.insertMany(rows.map((row) => row.call), { ordered: false });
+    return rows;
+  } catch (error) {
+    if (!error.writeErrors) throw error;
+    const errors = [].concat(error.writeErrors);
+    const present = await CallLog.find({ _id: { $in: rows.map((row) => row.call._id) } }).select('_id').lean();
+    const ids = new Set(present.map((row) => String(row._id)));
+    return rows.filter((row) => {
+      if (ids.has(String(row.call._id))) return true;
+      const reason = errors.find((item) => String((item.err?.op || item.op)?._id) === String(row.call._id));
+      onError(row, reason ? { code: reason.code ?? reason.err?.code, errmsg: reason.errmsg ?? reason.err?.errmsg } : { code: error.code });
+      return false;
+    });
+  }
+}
+
+/** Adds the synced calls to the history of their leads. */
+async function updateCalledLeads(added, staff) {
+  const byLead = new Map();
+  added.filter((row) => row.lead).forEach((row) => {
+    const key = String(row.lead._id);
+    if (!byLead.has(key)) byLead.set(key, { lead: row.lead, calls: [] });
+    byLead.get(key).calls.push(row.call);
+  });
+  if (!byLead.size) return;
+  const now = new Date();
+  const activities = [];
+  const updates = [];
+  byLead.forEach(({ lead, calls }) => {
+    const times = calls.map((call) => call.startedAt.getTime());
+    calls.forEach((call, index) => {
+      callActivities(call, !lead.firstContactAt && index === 0, 'Verified Android call log').forEach((row) => {
+        activities.push({ lead: lead._id, actor: staff._id, actorName: staff.name || 'System', at: now, ...row });
+      });
+    });
+    const earliest = Math.min(...times, lead.firstContactAt ? new Date(lead.firstContactAt).getTime() : Infinity);
+    updates.push({
+      updateOne: {
+        filter: { _id: lead._id },
+        update: {
+          $set: { firstContactAt: new Date(earliest), lastActivityAt: now },
+          // A late sync of old calls must not replace a newer contact time.
+          $max: { lastContactedAt: new Date(Math.max(...times)) },
+        },
+      },
+    });
+  });
+  await LeadActivity.insertMany(activities);
+  await Lead.bulkWrite(updates, { ordered: false });
+}
+
+/** Closes the calls that were requested from the CRM and have now been made. */
+async function finishDialRequests(added, staff) {
+  if (!added.length) return;
+  const waiting = await DialRequest.find({
+    staff: staff._id,
+    phoneNormalized: { $in: [...new Set(added.map((row) => row.call.phoneNormalized))] },
+    status: { $in: ['pending', 'dialing'] },
+    createdAt: { $gte: new Date(Date.now() - 3 * 60 * 60 * 1000) },
+  }).sort({ createdAt: 1 }).select('phoneNormalized').lean();
+  for (const { call } of added) {
+    const index = waiting.findIndex((row) => row.phoneNormalized === call.phoneNormalized);
+    if (index >= 0) {
+      const [request] = waiting.splice(index, 1);
+      await DialRequest.updateOne(
+        { _id: request._id, status: { $in: ['pending', 'dialing'] } },
+        { status: 'completed', completedAt: new Date(), androidEventId: call.androidEventId || '' }
+      );
+    }
+  }
+}
+
 async function syncCalls(device, staff, body) {
   if (!device.callLogSyncEnabled && device.permissionSnapshot?.callLog !== 'granted') {
     throw new AppError('Call log permission is not granted on this device', 403);
   }
   const events = body.events || [];
-  let inserted = 0;
+  const general = await getGeneral();
   let duplicates = 0;
   let failed = 0;
+  let skipped = 0;
+  const failures = [];
+  const fail = (androidEventId, message) => {
+    failed += 1;
+    if (failures.length < 50) failures.push({ androidEventId, message });
+  };
+
+  // The phone waits only a minute for an answer, so a group is checked and saved together.
+  // Each call is checked on its own, so one bad entry cannot hold back the others.
+  const rows = [];
+  const keys = new Set();
+  events.forEach((event) => {
+    const { error, value } = callEvent.validate(event, { stripUnknown: true, convert: true });
+    if (error) return fail(event.androidEventId, error.details[0].message.replace(/"/g, ''));
+    const startedAt = new Date(value.startedAt);
+    if (device.syncFrom && startedAt < device.syncFrom) {
+      skipped += 1;
+      return undefined;
+    }
+    const phoneNormalized = normalizePhone(value.phone, general.countryCode);
+    if (!isValidPhone(phoneNormalized)) return fail(value.androidEventId, 'Invalid phone number');
+    const uniqueKey = callUniqueKey({ deviceId: String(device._id), androidEventId: value.androidEventId });
+    if (keys.has(uniqueKey)) {
+      duplicates += 1;
+      return undefined;
+    }
+    keys.add(uniqueKey);
+    rows.push({ event: value, startedAt, phoneNormalized, uniqueKey });
+    return undefined;
+  });
+
+  const phones = rows.map((row) => row.phoneNormalized);
+  const sameCall = (row) => `${row.phoneNormalized}|${new Date(row.startedAt).getTime()}|${row.callType}`;
+  const [saved, elsewhere, matchFor] = await Promise.all([
+    CallLog.find({ uniqueKey: { $in: [...keys] } }).select('uniqueKey').lean(),
+    // Reinstalling the app can give the same phone a new device id, and it then sends its recent calls again.
+    CallLog.find({
+      phoneNormalized: { $in: [...new Set(phones)] },
+      startedAt: { $in: rows.map((row) => row.startedAt) },
+      dataSource: 'android_sync',
+      device: { $ne: device._id },
+    }).select('phoneNormalized startedAt callType').lean(),
+    leadMatcher(phones),
+  ]);
+  const savedKeys = new Set(saved.map((row) => row.uniqueKey));
+  const otherCalls = new Set(elsewhere.map(sameCall));
+
   let matched = 0;
   let unmatched = 0;
   let ambiguous = 0;
-  let skipped = 0;
-  const failures = [];
-  for (const event of events) {
-    if (device.syncFrom && new Date(event.startedAt) < device.syncFrom) {
-      skipped += 1;
-      continue;
-    }
-    const result = await recordCall({
-      staff,
-      device,
-      payload: { ...event, provider: event.provider || 'sim', providerCallId: event.providerCallId || event.androidEventId, leadId: undefined },
-      dataSource: 'android_sync',
-      actor: staff,
-    });
-    if (!result.ok) {
-      failed += 1;
-      if (failures.length < 50) failures.push({ androidEventId: event.androidEventId, message: result.message });
-      continue;
-    }
-    if (result.duplicate) duplicates += 1;
-    else inserted += 1;
-    if (result.matchStatus === 'matched') matched += 1;
-    else if (result.matchStatus === 'ambiguous') ambiguous += 1;
+  const fresh = [];
+  rows.forEach(({ event, startedAt, phoneNormalized, uniqueKey }) => {
+    const match = matchFor(phoneNormalized);
+    if (match.matchStatus === 'matched') matched += 1;
+    else if (match.matchStatus === 'ambiguous') ambiguous += 1;
     else unmatched += 1;
+    if (savedKeys.has(uniqueKey) || otherCalls.has(sameCall({ phoneNormalized, startedAt, callType: event.callType }))) {
+      duplicates += 1;
+      return;
+    }
+    fresh.push({
+      event,
+      lead: match.lead,
+      call: new CallLog({
+        uniqueKey,
+        androidEventId: event.androidEventId,
+        staff: staff._id,
+        device: device._id,
+        team: staff.team,
+        branch: staff.branch,
+        phone: event.phone,
+        phoneNormalized,
+        lead: match.leadId,
+        matchStatus: match.matchStatus,
+        candidateLeadIds: match.candidateLeadIds,
+        callType: event.callType,
+        startedAt,
+        durationSeconds: event.durationSeconds || 0,
+        status: event.status || (event.callType === 'missed' ? 'missed' : 'unknown'),
+        dataSource: 'android_sync',
+        contactName: event.contactName || '',
+        provider: event.provider || 'sim',
+        providerCallId: event.providerCallId || event.androidEventId,
+        recordingId: event.recordingId || '',
+        syncedAt: new Date(),
+        enteredBy: staff._id,
+      }),
+    });
+  });
+
+  const added = await insertCalls(fresh, (row, error) => {
+    // Another sync from the same phone may have saved this call a moment earlier.
+    if (error?.code === 11000) duplicates += 1;
+    else fail(row.event.androidEventId, error?.errmsg || 'The call could not be saved');
+  });
+  const inserted = added.length;
+  await Promise.all([updateCalledLeads(added, staff), finishDialRequests(added, staff)]);
+  for (const { event, call } of added) {
+    if (event.recordingId) {
+      await saveRecording({
+        recordingId: event.recordingId,
+        provider: event.recordingProvider || 'device',
+        call,
+        staff,
+        device,
+        accessReference: event.recordingReference || '',
+        status: event.recordingStatus || 'pending',
+        dataSource: 'android_sync',
+      });
+    }
   }
   device.lastSyncAt = new Date();
   device.callLogSyncEnabled = true;
@@ -375,39 +545,54 @@ async function syncContacts(device, staff, body) {
     throw new AppError('Contact sync is disabled. Enable it with explicit consent before sending contacts.', 403);
   }
   const general = await getGeneral();
-  let inserted = 0;
-  let duplicates = 0;
   let failed = 0;
-  for (const contact of body.contacts || []) {
+  // A contact with several numbers comes as several rows. The last one is kept.
+  const rows = new Map();
+  let inserted = 0;
+  (body.contacts || []).forEach((contact) => {
     const phoneNormalized = normalizePhone(contact.phone, general.countryCode);
     if (!contact.deviceContactId || !isValidPhone(phoneNormalized)) {
       failed += 1;
-      continue;
+      return;
     }
-    const matches = await findLeadMatches(phoneNormalized);
-    const classified = classifyLeadMatch(matches);
-    try {
-      await SyncedContact.updateOne(
-        { device: device._id, deviceContactId: String(contact.deviceContactId) },
-        {
+    inserted += 1;
+    rows.set(String(contact.deviceContactId), { contact, phoneNormalized });
+  });
+  const matchFor = await leadMatcher([...rows.values()].map((row) => row.phoneNormalized));
+  const now = new Date();
+  const updates = [...rows].map(([deviceContactId, { contact, phoneNormalized }]) => {
+    const match = matchFor(phoneNormalized);
+    return {
+      updateOne: {
+        filter: { device: device._id, deviceContactId },
+        update: {
           $set: {
             staff: staff._id,
             name: contact.name || '',
             phone: contact.phone,
             phoneNormalized,
-            lead: classified.leadId,
-            matchStatus: classified.matchStatus,
-            candidateLeadIds: classified.candidateLeadIds,
-            syncedAt: new Date(),
+            lead: match.leadId,
+            matchStatus: match.matchStatus,
+            candidateLeadIds: match.candidateLeadIds,
+            syncedAt: now,
             consentAt: device.consentAcceptedAt,
           },
         },
-        { upsert: true }
-      );
-      inserted += 1;
+        upsert: true,
+      },
+    };
+  });
+  let duplicates = 0;
+  if (updates.length) {
+    try {
+      await SyncedContact.bulkWrite(updates, { ordered: false });
     } catch (error) {
-      if (error.code === 11000) duplicates += 1;
-      else failed += 1;
+      if (!error.writeErrors) throw error;
+      [].concat(error.writeErrors).forEach((item) => {
+        inserted -= 1;
+        if ((item.code ?? item.err?.code) === 11000) duplicates += 1;
+        else failed += 1;
+      });
     }
   }
   device.lastSyncAt = new Date();
