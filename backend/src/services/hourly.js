@@ -344,7 +344,8 @@ async function windowReport(user, query) {
   }
   const totals = sumSheets(rows);
   const blocks = rows.map((row) => ['DoablinkOrbit hourly report', row.name, bounds.label, ...sheetLines(row)].join('\n'));
-  if (rows.length) blocks.push(['Total for selected time', bounds.label, ...sheetLines(totals)].join('\n'));
+  // For one person the total is the same numbers again, so it would look copied twice.
+  if (rows.length > 1) blocks.push(['Total for selected time', bounds.label, ...sheetLines(totals)].join('\n'));
   return {
     data: {
       period: bounds,
@@ -376,7 +377,7 @@ async function day(user, query) {
   };
   const columns = SHEET_COLUMNS.map(([key, label]) => ({ key, label }));
   const blocks = rows.map((row) => ['DoablinkOrbit EOD report', row.name, range.label, ...sheetLines(row), ...wastedLines(row.wasted, general.timezone)].join('\n'));
-  blocks.push(['Total', range.label, ...sheetLines(totals), `Wasted Time: ${formatDuration(totals.wastedSeconds)} (${totals.wastedCount} times)`].join('\n'));
+  if (rows.length !== 1) blocks.push(['Total', range.label, ...sheetLines(totals), `Wasted Time: ${formatDuration(totals.wastedSeconds)} (${totals.wastedCount} times)`].join('\n'));
   return {
     data: {
       period: { preset: range.preset, label: range.label, from: range.from, to: range.to, start: range.start, end: range.end },

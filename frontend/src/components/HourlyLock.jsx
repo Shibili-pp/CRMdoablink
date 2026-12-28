@@ -8,6 +8,7 @@ export default function HourlyLock() {
   const [step, setStep] = useState('report');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const load = () => {
     if (user?.role !== 'STAFF') return;
@@ -25,6 +26,7 @@ export default function HourlyLock() {
   useEffect(() => {
     setStep('report');
     setReason('');
+    setCopied(false);
   }, [due?.dateKey, due?.hour]);
 
   useEffect(() => {
@@ -69,11 +71,13 @@ export default function HourlyLock() {
     if (window.OrbitNative?.shareText) {
       try {
         window.OrbitNative.shareText(due.reportText);
+        setCopied(true);
         toast('Hourly report ready to share');
         return;
       } catch { /* fall through */ }
     }
     const copiedOk = await copyText();
+    if (copiedOk) setCopied(true);
     toast(copiedOk ? 'Hourly report copied' : 'Select the report text and copy it if needed.');
   };
 
@@ -97,7 +101,8 @@ export default function HourlyLock() {
 
   const okay = async () => {
     if (saving) return;
-    await copyText();
+    // OK copies the report only when Copy report was not used, so it is not copied twice.
+    if (!copied) await copyText();
     if (due.reached) {
       submit('');
       return;

@@ -1,6 +1,6 @@
 const {
   Lead, LeadAssignment, LeadActivity, LeadSwapRequest, User, Team, Counter, Payment, FollowUp, RevenueOpportunity,
-  SystemSetting,
+  SystemSetting, AuditLog,
 } = require('../models');
 const { AppError, paging, metaFor, escapeRegex, sortFrom, clean } = require('../utils/http');
 const { normalizePhone, isValidPhone, formatPhone } = require('../utils/phone');
@@ -251,6 +251,14 @@ async function enrichRnpStaffTrail(rows) {
   });
 }
 
+/** Limits a Lead Management filter to its untouched or its other leads. */
+async function applyTouch(filter, touch) {
+  if (touch !== 'untouched' && touch !== 'worked') return;
+  const ids = await untouchedLeadIds(filter);
+  if (touch === 'untouched') filter._id = { $in: ids };
+  else if (ids.length) filter._id = { $nin: ids };
+}
+
 async function list(user, query) {
   const bucket = query.view === 'bucket';
   const allView = query.view === 'all';
@@ -260,11 +268,7 @@ async function list(user, query) {
   const sort = bucket
     ? (query.sort ? sortFrom(query, LEAD_SORT) : { createdAt: -1 })
     : (allView && query.sort ? sortFrom(query, LEAD_SORT) : leadListSort(query));
-  if (!bucket && !allView && (query.touch === 'untouched' || query.touch === 'worked')) {
-    const ids = await untouchedLeadIds(filter);
-    if (query.touch === 'untouched') filter._id = { $in: ids };
-    else if (ids.length) filter._id = { $nin: ids };
-  }
+  if (!bucket && !allView) await applyTouch(filter, query.touch);
   let findQuery = Lead.find(filter)
     .sort(sort)
     .skip(skip)
@@ -1179,17 +1183,21 @@ async function bulkRemove(user, body, meta) {
   if (body.protect) {
     await require('./deletePasskey').assertDeletePasskey(body.passkey);
   }
-  const results = [];
-  let deleted = 0;
-  for (const id of body.leadIds) {
-    try {
-      const archived = await remove(user, id, meta);
-      deleted += 1;
-      results.push({ id, ok: true, message: archived.message });
-    } catch (error) {
-      results.push({ id, ok: false, message: error.message });
-    }
+  const ids = [...new Set(body.leadIds.map(String))];
+  const leads = await Lead.find({ _id: { $in: ids }, deletedAt: null, ...leadScope(user) }).select('leadCode name').lean();
+  const found = new Set(leads.map((lead) => String(lead._id)));
+  const deleted = leads.length;
+  if (deleted) {
+    const now = new Date();
+    await Lead.updateMany({ _id: { $in: leads.map((lead) => lead._id) }, deletedAt: null }, { $set: { deletedAt: now } });
+    await AuditLog.insertMany(leads.map((lead) => ({
+      user: user._id, username: user.username, action: 'lead.delete', module: 'leads', recordId: String(lead._id),
+      oldValues: { leadCode: lead.leadCode, name: lead.name }, ...meta, at: now,
+    })));
   }
+  const results = ids.map((id) => (found.has(id)
+    ? { id, ok: true, message: 'Lead archived' }
+    : { id, ok: false, message: 'Lead not found' }));
   return {
     data: { deleted, results },
     message: deleted ? `Deleted ${deleted} lead${deleted === 1 ? '' : 's'}` : 'No leads were deleted',
@@ -2022,6 +2030,14 @@ async function todayCallQueue(user, query = {}) {
   };
 }
 
+/** Every lead of one Lead Management list, not only the page on screen. */
+async function leadIds(user, query = {}) {
+  const filter = await buildLeadFilter(user, { ...query, view: '' });
+  await applyTouch(filter, query.touch);
+  const rows = await Lead.find(filter).select('_id').lean();
+  return { data: { ids: rows.map((row) => String(row._id)), total: rows.length } };
+}
+
 async function allLeadIds(user, query = {}) {
   if (!isElevated(user)) throw new AppError('Only Owner or Super Admin can select all leads', 403);
   const filter = await buildLeadFilter(user, { ...query, view: 'all' }, { bucket: false });
@@ -2036,6 +2052,7 @@ module.exports = {
   list,
   allLeadFacets,
   allLeadIds,
+  leadIds,
   getById,
   create,
   update,

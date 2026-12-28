@@ -122,6 +122,7 @@ router.get('/leads/export', requirePermission('leads.export'), q, action(async (
   return reports.exportLeads(req.user, rows, req.query.format || 'xlsx', meta);
 }));
 router.get('/leads', requirePermission('leads.view'), q, action((req) => leads.list(req.user, req.query)));
+router.get('/leads/ids', requireAny('leads.assign', 'leads.delete'), q, action((req) => leads.leadIds(req.user, req.query)));
 router.get('/leads-all/facets', requireRoles('OWNER', 'SUPER_ADMIN'), q, action((req) => leads.allLeadFacets(req.user, req.query)));
 router.get('/leads-all/ids', requireRoles('OWNER', 'SUPER_ADMIN'), q, action((req) => leads.allLeadIds(req.user, req.query)));
 router.get('/lead-delete-passkey', requireRoles('OWNER', 'SUPER_ADMIN'), action((req) => {

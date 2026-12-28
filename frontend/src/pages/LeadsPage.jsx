@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Phone } from 'lucide-react';
 import api, { downloadFile } from '../api/client';
@@ -34,6 +34,9 @@ export default function LeadsPage() {
   const [people, setPeople] = useState([]);
   const [staffList, setStaffList] = useState([]);
   const [selected, setSelected] = useState([]);
+  // Set when a whole list was selected, so the selection is dropped if the filters change.
+  const [wholeList, setWholeList] = useState(false);
+  const [working, setWorking] = useState('');
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignLead, setReassignLead] = useState(null);
   const [swapOpen, setSwapOpen] = useState(false);
@@ -42,6 +45,11 @@ export default function LeadsPage() {
   const canDelete = can('leads.delete');
   const canSelect = canAssign || canDelete;
   const canFilterStaff = can('staff.view') || ['TEAM_LEADER', 'ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(user?.role);
+
+  const { page: leadsPage, sort: _sort, order: _order, ...listFilters } = filters;
+  const filterKey = JSON.stringify(listFilters);
+  const latestFilter = useRef(filterKey);
+  latestFilter.current = filterKey;
 
   const load = () => {
     setLoading(true);
@@ -70,6 +78,11 @@ export default function LeadsPage() {
   useEffect(() => { setUntouchedPage(1); }, [filters.q, filters.status, filters.source, filters.priority, filters.leadRole, filters.firm, filters.staff, filters.assignedFrom, filters.assignedTo, filters.sort, filters.order]);
   useEffect(() => { load(); }, [filters.q, filters.status, filters.source, filters.priority, filters.leadRole, filters.firm, filters.staff, filters.assignedFrom, filters.assignedTo, filters.sort, filters.order, filters.page, untouchedPage]);
   useEffect(() => {
+    if (!wholeList) return;
+    setSelected([]);
+    setWholeList(false);
+  }, [filterKey]);
+  useEffect(() => {
     api.get('/api/v1/meta').then((response) => {
       setSources(response.data.data.sources);
       setStatuses(response.data.data.statuses);
@@ -96,31 +109,75 @@ export default function LeadsPage() {
 
   const toggleSelected = (id) => setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
 
-  const visibleIds = [...untouchedRows, ...rows].map((row) => row._id);
-  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.includes(id));
-  const selectAllVisible = () => {
-    if (!visibleIds.length) return;
-    if (allVisibleSelected) {
-      setSelected((current) => current.filter((id) => !visibleIds.includes(id)));
-      return;
+  const clearSelection = () => { setSelected([]); setWholeList(false); };
+
+  const selectList = async (touch) => {
+    setWorking('Selecting…');
+    try {
+      const params = new URLSearchParams({ touch });
+      Object.entries(listFilters).forEach(([key, value]) => {
+        if (value !== '' && value != null) params.set(key, value);
+      });
+      const response = await api.get(`/api/v1/leads/ids?${params}`);
+      if (latestFilter.current !== filterKey) return;
+      const ids = response.data.data?.ids || [];
+      setSelected((current) => [...new Set([...current, ...ids])]);
+      setWholeList(true);
+    } catch (error) {
+      toast(messageFrom(error), 'error');
+    } finally {
+      setWorking('');
     }
-    setSelected((current) => [...new Set([...current, ...visibleIds])]);
+  };
+
+  // Large selections are sent in parts, so no single request runs too long.
+  const inParts = async (ids, size, label, send) => {
+    let done = 0;
+    let sent = 0;
+    try {
+      for (let index = 0; index < ids.length; index += size) {
+        setWorking(ids.length > size ? `${label} ${index} of ${ids.length}…` : `${label}…`);
+        const part = ids.slice(index, index + size);
+        done += await send(part);
+        sent += part.length;
+      }
+      clearSelection();
+    } catch (error) {
+      setSelected(ids.slice(sent));
+      toast(`${messageFrom(error)}${done ? ` ${done} were finished. The rest are still selected.` : ''}`, 'error');
+      done = null;
+    } finally {
+      setWorking('');
+    }
+    // The current page may no longer exist, so go back to the first one.
+    if (leadsPage === 1 && untouchedPage === 1) load();
+    else {
+      setFilters((current) => ({ ...current, page: 1 }));
+      setUntouchedPage(1);
+    }
+    return done;
   };
 
   const reassign = async (staffId) => {
-    const leadIds = reassignLead ? [reassignLead._id] : selected;
-    if (!leadIds.length) return;
-    try {
-      const response = await api.post('/api/v1/lead-assignments', { leadIds, staffId, reason: 'Reassigned from lead management' });
-      const count = response.data.data?.assigned || 0;
-      toast(count ? `Reassigned ${count} lead${count === 1 ? '' : 's'}` : 'Could not reassign');
-      setReassignOpen(false);
-      setReassignLead(null);
-      setSelected([]);
-      load();
-    } catch (error) {
-      toast(messageFrom(error), 'error');
+    if (working) return;
+    if (reassignLead) {
+      try {
+        const response = await api.post('/api/v1/lead-assignments', { leadIds: [reassignLead._id], staffId, reason: 'Reassigned from lead management' });
+        toast(response.data.data?.assigned ? 'Reassigned 1 lead' : 'Could not reassign');
+        setReassignLead(null);
+        load();
+      } catch (error) {
+        toast(messageFrom(error), 'error');
+      }
+      return;
     }
+    if (!selected.length) return;
+    setReassignOpen(false);
+    const count = await inParts(selected, 50, 'Reassigning', async (leadIds) => {
+      const response = await api.post('/api/v1/lead-assignments', { leadIds, staffId, reason: 'Reassigned from lead management' });
+      return response.data.data?.assigned || 0;
+    });
+    if (count != null) toast(count ? `Reassigned ${count} lead${count === 1 ? '' : 's'}` : 'Could not reassign');
   };
 
   const addPipeline = async (id, event) => {
@@ -135,18 +192,14 @@ export default function LeadsPage() {
   };
 
   const deleteSelected = async () => {
-    if (!canDelete || !selected.length) return;
-    const count = selected.length;
-    if (!window.confirm(`Delete ${count} selected lead${count === 1 ? '' : 's'}? This removes them from lead management.`)) return;
-    try {
-      const response = await api.post('/api/v1/leads/bulk/delete', { leadIds: selected });
-      const deleted = response.data.data?.deleted || 0;
-      toast(response.data.message || (deleted ? `Deleted ${deleted} lead${deleted === 1 ? '' : 's'}` : 'No leads were deleted'));
-      setSelected([]);
-      load();
-    } catch (error) {
-      toast(messageFrom(error), 'error');
-    }
+    if (!canDelete || !selected.length || working) return;
+    const total = selected.length;
+    if (!window.confirm(`Delete ${total} selected lead${total === 1 ? '' : 's'}? This includes selected leads on other pages. They cannot be brought back from the CRM.`)) return;
+    const count = await inParts(selected, 500, 'Deleting', async (leadIds) => {
+      const response = await api.post('/api/v1/leads/bulk/delete', { leadIds });
+      return response.data.data?.deleted || 0;
+    });
+    if (count != null) toast(count ? `Deleted ${count} lead${count === 1 ? '' : 's'}` : 'No leads were deleted');
   };
 
   const exportLeads = async (format) => {
@@ -169,7 +222,7 @@ export default function LeadsPage() {
       label: 'Select',
       cellClass: 'lead-pick',
       render: (row) => (
-        <input type="checkbox" aria-label={`Select ${row.name}`} checked={selected.includes(row._id)} onClick={(event) => event.stopPropagation()} onChange={() => toggleSelected(row._id)} />
+        <input type="checkbox" aria-label={`Select ${row.name}`} checked={selected.includes(row._id)} disabled={Boolean(working)} onClick={(event) => event.stopPropagation()} onChange={() => toggleSelected(row._id)} />
       ),
     }] : []),
     { key: 'assignedDay', label: staffPhone ? 'Assigned date' : 'Assigned day', render: (row) => day(row.assignmentDate) },
@@ -290,14 +343,17 @@ export default function LeadsPage() {
       </div>
       {canSelect && (
         <div className="reassign-bar">
-          <button className="btn secondary" type="button" onClick={selectAllVisible} disabled={!visibleIds.length}>
-            {allVisibleSelected ? 'Unselect all' : 'Select all'}
+          <button className="btn secondary" type="button" onClick={() => selectList('untouched')} disabled={Boolean(working) || loading || !untouchedMeta?.total}>
+            Select all untouched ({untouchedMeta?.total || 0})
+          </button>
+          <button className="btn secondary" type="button" onClick={() => selectList('worked')} disabled={Boolean(working) || loading || !meta?.total}>
+            Select all other leads ({meta?.total || 0})
           </button>
           {canAssign && <button className="btn secondary" type="button" onClick={() => setSwapOpen(true)}>Swap leads</button>}
-          {selected.length > 0 && <span>{selected.length} selected</span>}
-          {canAssign && selected.length > 0 && <button className="btn" type="button" onClick={() => setReassignOpen(true)}>Reassign</button>}
-          {canDelete && selected.length > 0 && <button className="btn danger" type="button" onClick={deleteSelected}>Delete</button>}
-          {selected.length > 0 && <button className="btn secondary" type="button" onClick={() => setSelected([])}>Clear</button>}
+          {(working || selected.length > 0) && <span role="status">{working || `${selected.length} selected`}</span>}
+          {canAssign && selected.length > 0 && <button className="btn" type="button" disabled={Boolean(working)} onClick={() => setReassignOpen(true)}>Reassign</button>}
+          {canDelete && selected.length > 0 && <button className="btn danger" type="button" disabled={Boolean(working)} onClick={deleteSelected}>Delete {selected.length}</button>}
+          {selected.length > 0 && <button className="btn secondary" type="button" disabled={Boolean(working)} onClick={clearSelection}>Clear</button>}
         </div>
       )}
       <section className="lead-section" aria-label="Untouched leads">
@@ -346,7 +402,7 @@ export default function LeadsPage() {
         </Modal>
       )}
       {swapOpen && (
-        <SwapLeads people={people} statuses={statuses} leadRoles={leadRoles} toast={toast} onClose={() => setSwapOpen(false)} onDone={() => { setSwapOpen(false); setSelected([]); load(); }} />
+        <SwapLeads people={people} statuses={statuses} leadRoles={leadRoles} toast={toast} onClose={() => setSwapOpen(false)} onDone={() => { setSwapOpen(false); clearSelection(); load(); }} />
       )}
     </Page>
   );
