@@ -39,6 +39,13 @@ object RecordingSender {
             val started = System.currentTimeMillis()
             var waits = if (afterCall) SAVE_WAITS else 0
             var sent = 0
+            // A folder that was deleted or renamed must not stop the call sync. The app then asks for a new one.
+            try {
+                RecordingFolder.count(context, tree)
+            } catch (_: Exception) {
+                prefs.edit().putInt("recordingsFound", 0).apply()
+                return 0
+            }
             while (true) {
                 val since = maxOf(prefs.getLong("recordingSince", started), started - KEEP_TRYING_MS)
                 val calls = answeredCalls(context, since - DAY_MS)
@@ -54,7 +61,10 @@ object RecordingSender {
                     }
                     // Not a call of this phone: it stays on the phone and is never sent.
                     val call = RecordingMatcher.match(file.name, file.savedAt, calls) ?: continue
-                    if (file.size <= MAX_BYTES && api.uploadRecording(deviceToken, context.contentResolver, file, call.phone, call.eventId)) sent += 1
+                    if (file.size <= MAX_BYTES && api.uploadRecording(deviceToken, context.contentResolver, file, call.phone, call.eventId)) {
+                        sent += 1
+                        prefs.edit().putInt("recordingsSent", prefs.getInt("recordingsSent", 0) + 1).apply()
+                    }
                     done.add(file.key)
                     prefs.edit().putStringSet("recordingsDone", done.toSet()).apply()
                 }

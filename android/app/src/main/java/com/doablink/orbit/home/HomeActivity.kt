@@ -21,6 +21,7 @@ class HomeActivity : AppCompatActivity() {
     private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
         RecordingFolder.save(this, uri)
+        Thread { runCatching { RecordingFolder.count(applicationContext, uri) } }.start()
         status.text = "Call recordings in this folder are sent to the CRM after each call. This app does not record the call itself."
         OrbitSync.now(this)
     }

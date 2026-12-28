@@ -49,9 +49,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-// Brands that stop closed apps unless Autostart is on.
-private val AUTOSTART_MAKERS = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "vivo", "oneplus", "tecno", "infinix", "itel", "huawei", "honor")
-
 class AppActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var swipe: SwipeRefreshLayout
@@ -63,7 +60,10 @@ class AppActivity : AppCompatActivity() {
     private var prompting = false
     private var askedThisStart = false
     private var askedPhoneState = false
+    private var askedRecordingFolder = false
     private var registerAttempted = false
+    private var wantedPermission: String? = null
+    @Volatile private var connecting = false
     private var lastSeen = ""
     private val chunks = HashMap<String, Array<String?>>()
     private val watcher = Handler(Looper.getMainLooper())
@@ -103,6 +103,19 @@ class AppActivity : AppCompatActivity() {
     private val phoneState = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         prompting = false
         prepareBackgroundSync()
+    }
+
+    /** The answer to a Connect button on the Phone connection page. */
+    private val onePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        prompting = false
+        val permission = wantedPermission ?: return@registerForActivityResult
+        wantedPermission = null
+        if (granted) {
+            afterPermission(permission)
+        } else if (!shouldShowRequestPermissionRationale(permission)) {
+            // Android no longer shows its own question, so only the phone's settings can turn it on.
+            askAppSettings(permission)
+        }
     }
 
     private val recordingFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -203,7 +216,7 @@ class AppActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString DoablinkOrbitApp/0.3.6"
+            userAgentString = "$userAgentString DoablinkOrbitApp/${PhoneLink.VERSION}"
         }
         webView.addJavascriptInterface(Bridge(), "OrbitNative")
         webView.webViewClient = Client()
@@ -279,8 +292,8 @@ class AppActivity : AppCompatActivity() {
         val hasDevice = !prefs.getString("deviceToken", null).isNullOrBlank()
         val callGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
         if (!callGranted) {
+            // Asked once at each start. After that the CRM shows a message with a button to connect.
             lastSeen = clean
-            if (!prompting) ensureCallLogPermission()
             return
         }
         if (hasDevice && linked != null && sub != null && linked != sub) {
@@ -338,8 +351,9 @@ class AppActivity : AppCompatActivity() {
             return
         }
         val now = System.currentTimeMillis()
-        if (RecordingFolder.chosen(this) == null && now - prefs.getLong("recordingAskedAt", 0L) > 86_400_000L) {
-            prefs.edit().putLong("recordingAskedAt", now).apply()
+        // Asked every time the app starts, until a folder is chosen.
+        if (RecordingFolder.chosen(this) == null && !askedRecordingFolder) {
+            askedRecordingFolder = true
             askRecordingFolder()
             return
         }
@@ -354,8 +368,7 @@ class AppActivity : AppCompatActivity() {
             )
             return
         }
-        val maker = Build.MANUFACTURER.lowercase()
-        if (AUTOSTART_MAKERS.any { maker.contains(it) } && !prefs.getBoolean("autostartShown", false)) {
+        if (PhoneLink.needsAutostart() && !prefs.getBoolean("autostartShown", false)) {
             prefs.edit().putBoolean("autostartShown", true).apply()
             askStep(
                 "Turn on Autostart",
@@ -363,6 +376,84 @@ class AppActivity : AppCompatActivity() {
                 "Open settings",
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
             )
+        }
+    }
+
+    /** A Connect button on the Phone connection page. */
+    private fun connectPart(part: String) {
+        if (isFinishing) return
+        when (part) {
+            "crm" -> if (PhoneLink.allowed(this, Manifest.permission.READ_CALL_LOG)) relink() else askPermission(Manifest.permission.READ_CALL_LOG)
+            "callLog" -> askPermission(Manifest.permission.READ_CALL_LOG)
+            "phoneState" -> askPermission(Manifest.permission.READ_PHONE_STATE)
+            "contacts" -> askPermission(Manifest.permission.READ_CONTACTS)
+            "notifications" ->
+                if (Build.VERSION.SDK_INT >= 33 && !PhoneLink.allowed(this, Manifest.permission.POST_NOTIFICATIONS)) askPermission(Manifest.permission.POST_NOTIFICATIONS)
+                else openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            "recordings" -> askRecordingFolder()
+            "battery" -> openSettings(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            "settings" -> openSettings(appSettings())
+            "sync" -> {
+                OrbitSync.now(this)
+                toast("Sync started")
+            }
+        }
+    }
+
+    private fun askPermission(permission: String) {
+        if (PhoneLink.allowed(this, permission)) {
+            afterPermission(permission)
+            return
+        }
+        wantedPermission = permission
+        prompting = true
+        onePermission.launch(permission)
+    }
+
+    private fun afterPermission(permission: String) {
+        when (permission) {
+            Manifest.permission.READ_CALL_LOG -> {
+                PhoneLink.prefs(this).edit().putBoolean("callLogGranted", true).apply()
+                if (PhoneLink.linked(this)) OrbitSync.now(this) else relink()
+            }
+            // The CRM accepts contacts only from a phone that was linked with contacts allowed.
+            Manifest.permission.READ_CONTACTS -> if (PhoneLink.allowed(this, Manifest.permission.READ_CALL_LOG)) relink()
+        }
+    }
+
+    private fun relink() {
+        if (connecting) return
+        val access = PhoneLink.prefs(this).getString("webAccess", null)
+        if (access.isNullOrBlank()) {
+            toast("Sign in first, then connect this phone")
+            return
+        }
+        registerAttempted = true
+        connect(access, PhoneLink.allowed(this, Manifest.permission.READ_CONTACTS))
+    }
+
+    private fun askAppSettings(permission: String) {
+        val name = when (permission) {
+            Manifest.permission.READ_CALL_LOG -> "Call logs"
+            Manifest.permission.READ_PHONE_STATE -> "Phone"
+            Manifest.permission.READ_CONTACTS -> "Contacts"
+            else -> "Notifications"
+        }
+        askStep(
+            "Allow $name",
+            "1. Tap Open settings.\n\n2. Tap Permissions, then $name, then Allow.\n\n3. Come back to DoablinkOrbit.",
+            "Open settings",
+            appSettings()
+        )
+    }
+
+    private fun appSettings() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+
+    private fun openSettings(target: Intent) {
+        try {
+            startActivity(target)
+        } catch (_: Exception) {
+            runCatching { startActivity(appSettings()) }
         }
     }
 
@@ -382,7 +473,8 @@ class AppActivity : AppCompatActivity() {
                 prompting = false
                 prepareBackgroundSync()
             }
-            .setOnCancelListener { prompting = false }
+            // A tap beside the question must not close it.
+            .setCancelable(false)
             .show()
     }
 
@@ -403,7 +495,7 @@ class AppActivity : AppCompatActivity() {
             val count = try {
                 withContext(Dispatchers.IO) {
                     RecordingFolder.save(this@AppActivity, uri)
-                    RecordingFolder.list(this@AppActivity, uri, 0L).size
+                    RecordingFolder.count(this@AppActivity, uri)
                 }
             } catch (_: Exception) {
                 prompting = false
@@ -422,7 +514,7 @@ class AppActivity : AppCompatActivity() {
                     prompting = false
                     prepareBackgroundSync()
                 }
-                .setOnCancelListener { prompting = false }
+                .setCancelable(false)
             if (count == 0) dialog.setNegativeButton("Choose again") { _, _ -> chooseRecordingFolder() }
             dialog.show()
         }
@@ -466,6 +558,7 @@ class AppActivity : AppCompatActivity() {
 
     private fun connect(access: String, contacts: Boolean) {
         prompting = true
+        connecting = true
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) { PhoneLink.register(this@AppActivity, access, true, contacts) }
@@ -479,6 +572,7 @@ class AppActivity : AppCompatActivity() {
                     lastSeen = ""
                 }, 60_000)
             } finally {
+                connecting = false
                 prompting = false
             }
         }
@@ -591,6 +685,15 @@ class AppActivity : AppCompatActivity() {
         @android.webkit.JavascriptInterface
         fun onSession(token: String) {
             runOnUiThread { handleSession(token) }
+        }
+
+        /** Shown inside the CRM, so staff can see and fix it at any time. */
+        @android.webkit.JavascriptInterface
+        fun phoneStatus(): String = PhoneLink.status(this@AppActivity).put("connecting", connecting).toString()
+
+        @android.webkit.JavascriptInterface
+        fun connectPhone(part: String) {
+            runOnUiThread { connectPart(part) }
         }
 
         @android.webkit.JavascriptInterface

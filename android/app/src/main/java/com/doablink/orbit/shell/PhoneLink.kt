@@ -1,21 +1,31 @@
 package com.doablink.orbit.shell
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.doablink.orbit.api.OrbitApi
 import com.doablink.orbit.home.HomeActivity
+import com.doablink.orbit.recordings.RecordingFolder
 import com.doablink.orbit.workers.OrbitSync
 import org.json.JSONObject
 import java.util.UUID
 
+// Brands that stop closed apps unless Autostart is on.
+private val AUTOSTART_MAKERS = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "vivo", "oneplus", "tecno", "infinix", "itel", "huawei", "honor")
+
 object PhoneLink {
+    const val VERSION = "0.3.7"
     const val WEB = "https://crmorbit.doablink.workers.dev/"
     const val API = "https://crmdoablink.onrender.com/api/v1"
     const val HOST = "crmorbit.doablink.workers.dev"
@@ -108,10 +118,45 @@ object PhoneLink {
             .putBoolean("callLogGranted", callLog)
             .putString("linkedSub", subject(access))
             .remove("lastContactSync")
+            .remove("linkBroken")
             .apply()
         OrbitSync.schedule(context)
         OrbitSync.now(context)
         showPhoneSettings(context)
+    }
+
+    fun allowed(context: Context, permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    fun needsAutostart(): Boolean {
+        val maker = Build.MANUFACTURER.lowercase()
+        return AUTOSTART_MAKERS.any { maker.contains(it) }
+    }
+
+    /** True when this phone sends its calls for the person who is signed in. */
+    fun linked(context: Context): Boolean {
+        val prefs = prefs(context)
+        if (prefs.getString("deviceToken", null).isNullOrBlank() || prefs.getBoolean("linkBroken", false)) return false
+        val owner = prefs.getString("linkedSub", null)
+        val signedIn = prefs.getString("webAccess", null)?.let { subject(it) }
+        return owner == null || signedIn == null || owner == signedIn
+    }
+
+    /** Everything the Phone connection page shows. */
+    fun status(context: Context): JSONObject {
+        val prefs = prefs(context)
+        return JSONObject()
+            .put("version", VERSION)
+            .put("linked", linked(context))
+            .put("callLog", allowed(context, Manifest.permission.READ_CALL_LOG))
+            .put("phoneState", allowed(context, Manifest.permission.READ_PHONE_STATE))
+            .put("recordings", RecordingFolder.status(context))
+            .put("battery", context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName))
+            .put("contacts", allowed(context, Manifest.permission.READ_CONTACTS) && prefs.getBoolean("contactsSync", false))
+            .put("notifications", NotificationManagerCompat.from(context).areNotificationsEnabled())
+            .put("autostart", needsAutostart())
+            .put("lastSyncAt", prefs.getLong("lastSyncAt", 0L))
+            .put("lastSyncMessage", prefs.getString("lastSyncMessage", "").orEmpty())
     }
 
     fun showPhoneSettings(context: Context) {

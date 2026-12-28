@@ -3,13 +3,14 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   Bell, Building2, CalendarClock, ClipboardCheck, Clock3, FileBarChart, Inbox, Kanban, KeyRound, LayoutDashboard,
-  Link2, ListChecks, LogOut, Menu, Pause, Phone, PhoneCall, Power, ScrollText, Search, Settings, Shuffle, Target, Trophy, UserRound, Users, X,
+  Link2, ListChecks, LogOut, Menu, Pause, Phone, PhoneCall, Power, Smartphone, ScrollText, Search, Settings, Shuffle, Target, Trophy, UserRound, Users, X,
 } from 'lucide-react';
 import api, { getToken } from '../api/client';
 import { API_URL } from '../api/config';
 import HourlyLock from '../components/HourlyLock';
 import OverduePopup from '../components/OverduePopup';
 import WorkingTodayPrompt from '../components/WorkingTodayPrompt';
+import { PhoneBanner } from '../components/PhoneConnection';
 import MorningSharePrompt from '../components/MorningSharePrompt';
 import WastedTimePrompt from '../components/WastedTimePrompt';
 import { NAV } from '../constants/nav';
@@ -39,6 +40,7 @@ const ICONS = {
   branches: Building2,
   preset: ListChecks,
   connection: Link2,
+  phone: Smartphone,
   settings: Settings,
 };
 
@@ -169,6 +171,7 @@ export default function AppLayout() {
   }, [query]);
 
   const items = NAV.filter((item) => {
+    if (item.unless && can(item.unless)) return false;
     if (item.roles) return item.roles.includes(user?.role);
     if (item.any) return can(...item.any);
     return can(item.permission);
@@ -342,6 +345,7 @@ export default function AppLayout() {
         </header>
         <div className="content">
           {user.isDemo && <div className="banner">You are signed in with a demo account. Sample records are marked as demo data and are not device-verified call logs. Demo sign-in is disabled in production.</div>}
+          <PhoneBanner />
           <Outlet />
         </div>
         <OverduePopup />

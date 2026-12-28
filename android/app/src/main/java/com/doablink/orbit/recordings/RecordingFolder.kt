@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import com.doablink.orbit.shell.PhoneLink
+import org.json.JSONObject
 
 /** The folder where this phone's own dialer saves call recordings. Staff choose it once. */
 object RecordingFolder {
@@ -34,6 +35,25 @@ object RecordingFolder {
         val saved = PhoneLink.prefs(context).getString("recordingTree", null) ?: return null
         val uri = Uri.parse(saved)
         return uri.takeIf { context.contentResolver.persistedUriPermissions.any { row -> row.uri == uri && row.isReadPermission } }
+    }
+
+    /** Counts the audio files in the folder and remembers the number for `status`. */
+    fun count(context: Context, tree: Uri): Int {
+        val found = list(context, tree, 0L).size
+        PhoneLink.prefs(context).edit().putInt("recordingsFound", found).apply()
+        return found
+    }
+
+    /** What this phone has set up: the folder, how many recordings it holds and how many were sent. */
+    fun status(context: Context): JSONObject {
+        val prefs = PhoneLink.prefs(context)
+        val tree = chosen(context)
+        val name = tree?.let { runCatching { DocumentsContract.getTreeDocumentId(it).substringAfter(':') }.getOrNull() }.orEmpty()
+        return JSONObject()
+            .put("chosen", tree != null)
+            .put("folder", name)
+            .put("found", if (tree == null) 0 else prefs.getInt("recordingsFound", 0))
+            .put("sent", prefs.getInt("recordingsSent", 0))
     }
 
     /** Where the folder chooser opens. When a phone has no such folder, Android opens its default place. */

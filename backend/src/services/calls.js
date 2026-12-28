@@ -516,6 +516,8 @@ async function syncCalls(device, staff, body) {
   }
   device.lastSyncAt = new Date();
   device.callLogSyncEnabled = true;
+  if (body.appVersion) device.appVersion = body.appVersion;
+  if (body.recordings) device.recordings = body.recordings;
   await device.save();
   await SyncBatch.create({
     device: device._id, staff: staff._id, kind: 'calls', received: events.length, inserted, duplicates, failed,

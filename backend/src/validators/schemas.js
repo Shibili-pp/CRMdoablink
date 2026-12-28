@@ -346,6 +346,13 @@ module.exports = {
   callEvent,
   callSync: Joi.object({
     events: Joi.array().items(Joi.object().unknown(true)).min(1).max(500).required(),
+    appVersion: Joi.string().max(20).allow(''),
+    recordings: Joi.object({
+      chosen: Joi.boolean(),
+      folder: Joi.string().max(300).allow(''),
+      found: Joi.number().integer().min(0),
+      sent: Joi.number().integer().min(0),
+    }),
   }),
   contactSync: Joi.object({
     contacts: Joi.array().items(Joi.object({

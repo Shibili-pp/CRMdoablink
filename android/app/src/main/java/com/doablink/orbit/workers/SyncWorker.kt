@@ -11,6 +11,7 @@ import com.doablink.orbit.api.OrbitApi
 import com.doablink.orbit.calllogs.CallLogReader
 import com.doablink.orbit.contacts.ContactReader
 import com.doablink.orbit.dial.DialAlerts
+import com.doablink.orbit.recordings.RecordingFolder
 import com.doablink.orbit.recordings.RecordingSender
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -70,13 +71,17 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val recordings = RecordingSender.send(applicationContext, api, deviceToken, inputData.getBoolean(AFTER_CALL, false))
             // A call that ended while recordings were being sent must not wait for the next 15-minute sync.
             if (prefs.getLong("callEndedAt", 0L) > readAt) OrbitSync.moreRecordings(applicationContext)
+            prefs.edit().remove("linkBroken").apply()
             remember("Sent $calls calls, $recordings recordings and $contacts contacts")
             Result.success()
         } catch (stopped: CancellationException) {
             throw stopped
         } catch (error: Exception) {
             remember(error.message ?: "Sync failed")
-            if ((error.message ?: "").contains("not registered", ignoreCase = true) || runAttemptCount >= MAX_RETRIES) Result.failure() else Result.retry()
+            val unlinked = (error.message ?: "").contains("not registered", ignoreCase = true)
+            // Only when the refused link is still the current one: staff may have reconnected meanwhile.
+            if (unlinked && prefs.getString("deviceToken", null) == deviceToken) prefs.edit().putBoolean("linkBroken", true).apply()
+            if (unlinked || runAttemptCount >= MAX_RETRIES) Result.failure() else Result.retry()
         }
     }
 
@@ -85,7 +90,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val started = System.currentTimeMillis()
         val since = prefs.getLong("lastCallSync", started - 7L * 86_400_000L)
         val events = usable(CallLogReader.readSince(applicationContext, since - CALL_OVERLAP_MS))
-        api.syncCalls(deviceToken, events)
+        api.syncCalls(deviceToken, events, RecordingFolder.status(applicationContext))
         if (events.length() > 0) prefs.edit().putLong("lastCallSync", started).apply()
         return events
     }

@@ -4,7 +4,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const createApp = require('../src/app');
 const { ensureReferenceData } = require('../src/services/settings');
 const { ensureLoginAccounts } = require('../src/seed/loginAccounts');
-const { CallLog, DialRequest, Lead, LeadActivity, SyncedContact, User } = require('../src/models');
+const { AndroidDevice, CallLog, DialRequest, Lead, LeadActivity, SyncedContact, User } = require('../src/models');
 
 let mongod;
 let app;
@@ -47,6 +47,20 @@ afterAll(async () => {
 const makeLead = (leadCode, phone, extra = {}) => Lead.create({ leadCode, name: leadCode, phone, phoneNormalized: `91${phone}`, ...extra });
 
 describe('Call sync from a phone', () => {
+  test('the phone reports its app version and recording folder', async () => {
+    const reply = await post('calls/sync', {
+      events: [event(9000)], appVersion: '0.3.7', recordings: { linked: true, chosen: true, folder: 'Recordings/Call', found: 4, sent: 2 },
+    });
+    expect(reply.status).toBe(200);
+    const device = await AndroidDevice.findOne({ deviceIdentifier: 'busy-phone' }).lean();
+    expect(device.appVersion).toBe('0.3.7');
+    expect(device.recordings).toEqual({ chosen: true, folder: 'Recordings/Call', found: 4, sent: 2 });
+    await sync([event(9000)]);
+    const later = await AndroidDevice.findOne({ deviceIdentifier: 'busy-phone' }).lean();
+    expect(later.recordings.chosen).toBe(true);
+    await CallLog.deleteMany({ androidEventId: 'e9000' });
+  });
+
   test('a full group uses few database requests, also when two syncs overlap', async () => {
     const events = Array.from({ length: 400 }, (_, index) => event(index));
     let queries = 0;

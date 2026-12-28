@@ -19,6 +19,7 @@ import LeaderboardPage from './pages/LeaderboardPage';
 import AllLeadsPage from './pages/AllLeadsPage';
 import LeadsPage from './pages/LeadsPage';
 import PasskeyPage from './pages/PasskeyPage';
+import PhoneConnectionPage from './pages/PhoneConnectionPage';
 import PipelinePage from './pages/PipelinePage';
 import LoginPage from './pages/LoginPage';
 import NotificationsPage from './pages/NotificationsPage';
@@ -80,6 +81,7 @@ export default function App() {
         <Route path="/branches" element={<Permit any={['branches.manage', 'teams.manage']}><BranchesPage /></Permit>} />
         <Route path="/preset" element={<Permit permission="pipeline.manage"><PresetPage /></Permit>} />
         <Route path="/connection" element={<Permit permission="connections.manage"><ConnectionPage /></Permit>} />
+        <Route path="/phone-connection" element={<Permit permission="calls.sync"><PhoneConnectionPage /></Permit>} />
         <Route path="/settings" element={<Permit any={['settings.manage', 'pipeline.manage']}><SettingsPage /></Permit>} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

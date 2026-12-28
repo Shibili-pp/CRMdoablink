@@ -354,6 +354,13 @@ const androidDeviceSchema = new Schema({
   },
   contactsSyncEnabled: { type: Boolean, default: false },
   callLogSyncEnabled: { type: Boolean, default: false },
+  // Sent by the app with each call sync, to see why a phone sends no recordings.
+  recordings: {
+    chosen: Boolean,
+    folder: String,
+    found: Number,
+    sent: Number,
+  },
   consentAcceptedAt: Date,
   // Set when the phone moves to another employee. Older calls belong to the previous one.
   syncFrom: Date,

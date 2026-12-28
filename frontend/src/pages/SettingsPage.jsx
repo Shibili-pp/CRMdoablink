@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '../api/client';
+import { PhoneConnectionPanel } from '../components/PhoneConnection';
 import { Page } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
 
@@ -39,6 +40,10 @@ export default function SettingsPage() {
           </div>
         ))}
       </article>}
+      {can('calls.sync') && <section style={{ marginTop: 14 }}>
+        <h2>Phone connection</h2>
+        <PhoneConnectionPanel />
+      </section>}
     </Page>
   );
 }

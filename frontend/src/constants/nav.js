@@ -22,5 +22,7 @@ export const NAV = [
   { to: '/branches', label: 'Branch Management', icon: 'branches', any: ['branches.manage', 'teams.manage'] },
   { to: '/preset', label: 'Preset', icon: 'preset', permission: 'pipeline.manage' },
   { to: '/connection', label: 'Connection', icon: 'connection', permission: 'connections.manage' },
+  // People with Settings find this there.
+  { to: '/phone-connection', label: 'Phone connection', icon: 'phone', permission: 'calls.sync', unless: 'settings.manage' },
   { to: '/settings', label: 'Settings', icon: 'settings', permission: 'settings.manage' },
 ];

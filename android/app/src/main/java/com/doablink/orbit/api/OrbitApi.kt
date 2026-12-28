@@ -2,6 +2,7 @@ package com.doablink.orbit.api
 
 import android.content.ContentResolver
 import com.doablink.orbit.recordings.RecordingFolder
+import com.doablink.orbit.shell.PhoneLink
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -35,7 +36,7 @@ class OrbitApi(private val baseUrl: String) {
             .put("manufacturer", android.os.Build.MANUFACTURER)
             .put("model", android.os.Build.MODEL)
             .put("osVersion", android.os.Build.VERSION.RELEASE)
-            .put("appVersion", "0.3.6")
+            .put("appVersion", PhoneLink.VERSION)
             .put("consentAccepted", true)
             .put("contactsConsent", contactsGranted)
             .put("callLogPermission", if (callLogGranted) "granted" else "denied")
@@ -44,14 +45,14 @@ class OrbitApi(private val baseUrl: String) {
         return response.getJSONObject("data").getString("deviceToken")
     }
 
-    fun syncCalls(deviceToken: String, events: JSONArray) {
+    fun syncCalls(deviceToken: String, events: JSONArray, recordings: JSONObject) {
         if (events.length() == 0) return
         var start = 0
         while (start < events.length()) {
             val batch = JSONArray()
             val end = minOf(start + 400, events.length())
             for (index in start until end) batch.put(events.get(index))
-            post("/android/calls/sync", JSONObject().put("events", batch), deviceToken)
+            post("/android/calls/sync", JSONObject().put("events", batch).put("appVersion", PhoneLink.VERSION).put("recordings", recordings), deviceToken)
             start = end
         }
     }
