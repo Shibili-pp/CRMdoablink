@@ -49,6 +49,7 @@ async function moveUtcToBucketAfterWork() {
     deletedAt: null,
     status: 'utc',
     assignedTo: { $ne: null },
+    autoAssignOff: { $ne: true },
   }).limit(500);
 
   if (!leads.length) return { moved: 0, held: 0 };
@@ -224,6 +225,7 @@ async function autoAssignUtcLeads(options = {}) {
   const leads = await Lead.find({
     deletedAt: null,
     assignedTo: null,
+    autoAssignOff: { $ne: true },
     status: 'utc',
     leadRole: { $nin: [null, ''] },
   }).sort({ statusChangedAt: 1, createdAt: 1 }).limit(400).lean();

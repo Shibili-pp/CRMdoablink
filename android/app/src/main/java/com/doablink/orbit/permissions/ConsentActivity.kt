@@ -51,7 +51,7 @@ class ConsentActivity : AppCompatActivity() {
     }
 
     private fun ask() {
-        val permissions = mutableListOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS)
+        val permissions = mutableListOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS, Manifest.permission.READ_PHONE_STATE)
         if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         request.launch(permissions.toTypedArray())
     }

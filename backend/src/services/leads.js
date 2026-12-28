@@ -275,7 +275,9 @@ async function list(user, query) {
     .limit(limit)
     .populate('assignedTo', 'name employeeId role')
     .populate('team', 'name code')
-    .populate('branch', 'name code');
+    .populate('branch', 'name code')
+    .populate('autoAssignSetBy', 'name');
+  if (allView) findQuery = findQuery.populate('createdBy', 'name');
   if (rnpSection) findQuery = findQuery.populate('rnpLastStaff', 'name employeeId role');
   const [rows, total] = await Promise.all([
     findQuery.lean(),
@@ -380,7 +382,8 @@ async function getById(user, id) {
     .populate('assignedTo', 'name employeeId role phone')
     .populate('team', 'name code')
     .populate('branch', 'name code')
-    .populate('createdBy', 'name role');
+    .populate('createdBy', 'name role')
+    .populate('autoAssignSetBy', 'name');
   if (!lead) throw new AppError('Lead not found', 404);
   return { data: presentLead(lead.toObject()) };
 }
@@ -519,6 +522,20 @@ async function create(user, body, meta) {
   return { data: presentLead(lead.toObject()), message: 'Lead created', status: 201 };
 }
 
+/**
+ * Who decided whether the auto-assign rules may move this lead.
+ * An admin's choice is final: after it, staff and team leaders cannot change the switch.
+ */
+function autoAssignChoice(user, lead, off) {
+  if (off === undefined) return {};
+  const admin = isElevated(user) || user.role === 'ADMIN';
+  if (!admin && lead.autoAssignLocked) {
+    if (off === Boolean(lead.autoAssignOff)) return {};
+    throw new AppError(`Admin has set auto-assign ${lead.autoAssignOff ? 'OFF' : 'ON'} for this lead. Only an admin can change it.`, 403);
+  }
+  return { autoAssignOff: off, autoAssignLocked: admin, autoAssignSetBy: user._id, autoAssignSetAt: new Date() };
+}
+
 async function update(user, id, body, meta) {
   const lead = await findInScope(user, id);
   const general = await getGeneral();
@@ -526,7 +543,7 @@ async function update(user, id, body, meta) {
   const editable = user.role === 'STAFF' ? STAFF_FIELDS : null;
   const assignKeys = ['assignedTo', 'team', 'branch'];
   Object.keys(body).forEach((key) => {
-    if (body[key] === undefined) return;
+    if (body[key] === undefined || key === 'autoAssignOff') return;
     if (editable && !editable.includes(key)) return;
     if (assignKeys.includes(key) && !hasPermission(user, 'leads.assign') && user.role !== 'OWNER') return;
     patch[key] = body[key];
@@ -570,8 +587,17 @@ async function update(user, id, body, meta) {
     const sources = await getLeadSources();
     if (!sources.includes(patch.source)) throw new AppError('Choose a configured lead source', 422);
   }
+  Object.assign(patch, autoAssignChoice(user, lead, body.autoAssignOff));
+  // Moved to the bucket by hand: the switch a staff member set for their own list ends here.
+  if ('assignedTo' in patch && !patch.assignedTo && !lead.autoAssignLocked && patch.autoAssignOff === undefined) patch.autoAssignOff = false;
+  const wasOff = Boolean(lead.autoAssignOff);
+  const isOff = patch.autoAssignOff ?? wasOff;
+  const nextStatus = patch.status || lead.status;
+  const statusChanges = nextStatus !== lead.status;
   let statusMeta = null;
-  let parkToBucket = false;
+  // Disqualified and Not Interested go to the bucket at once, unless auto-assign is off for the lead.
+  const parkToBucket = BUCKET_PARK_STATUSES.includes(nextStatus) && !isOff
+    && (statusChanges || (wasOff && Boolean(lead.assignedTo)));
   if (patch.status && patch.status !== lead.status) {
     statusMeta = await assertStatus(patch.status);
     if (LOST_STATUSES.includes(patch.status) || statusMeta.category === 'lost') {
@@ -606,16 +632,16 @@ async function update(user, id, body, meta) {
     if (patch.status === 'utc') {
       if (lead.assignedTo) patch.utcLastStaff = lead.assignedTo;
     }
-    if (BUCKET_PARK_STATUSES.includes(patch.status)) {
-      parkToBucket = true;
-      patch.assignedTo = null;
-      patch.bucketStatus = 'unassigned';
-      patch.assignmentDate = null;
-      patch.nextActionTitle = '';
-      patch.nextActionDueAt = null;
-      patch.followUpAt = null;
-      patch.inPipeline = false;
-    }
+  }
+  if (parkToBucket) {
+    statusMeta = statusMeta || (await activeStatuses()).find((item) => item.key === nextStatus) || null;
+    patch.assignedTo = null;
+    patch.bucketStatus = 'unassigned';
+    patch.assignmentDate = null;
+    patch.nextActionTitle = '';
+    patch.nextActionDueAt = null;
+    patch.followUpAt = null;
+    patch.inPipeline = false;
   }
   if (patch.assignedTo && String(patch.assignedTo) !== String(lead.assignedTo || '')) {
     const staff = await User.findOne({ _id: patch.assignedTo, isActive: true, deletedAt: null });
@@ -866,7 +892,16 @@ async function update(user, id, body, meta) {
       });
     }
   }
+  if (body.autoAssignOff !== undefined && isOff !== wasOff) {
+    await addActivity({
+      lead, type: 'auto_assign_changed', actor: user,
+      description: isOff ? 'Auto-assign turned OFF: the lead stays with its staff member' : 'Auto-assign turned ON: the lead follows the auto-assign rules',
+      oldValue: { off: wasOff }, newValue: { off: isOff },
+    });
+  }
   if (parkToBucket) {
+    const parkReason = patch.lostReason || lead.lostReason || '';
+    const parkLabel = statusMeta?.label || nextStatus;
     const previousStaff = diff.oldValues.assignedTo || null;
     if (previousStaff) {
       await LeadAssignment.create({
@@ -874,22 +909,22 @@ async function update(user, id, body, meta) {
         fromStaff: previousStaff,
         toStaff: null,
         assignedBy: user._id,
-        reason: patch.lostReason || `${statusMeta?.label || patch.status} · returned to bucket`,
+        reason: parkReason || `${parkLabel} · returned to bucket`,
         mode: 'manual',
       });
     }
     await FollowUp.updateMany(
       { lead: lead._id, status: { $in: ['pending', 'missed'] } },
-      { $set: { status: 'cancelled', completionNotes: patch.lostReason || 'Lead parked in bucket' } },
+      { $set: { status: 'cancelled', completionNotes: parkReason || 'Lead parked in bucket' } },
     );
     await addActivity({
       lead,
       type: 'lead_reassigned',
       actor: user,
-      description: `Moved to bucket · ${statusMeta?.label || patch.status}${patch.lostReason ? ` · ${patch.lostReason}` : ''}`,
+      description: `Moved to bucket · ${parkLabel}${parkReason ? ` · ${parkReason}` : ''}`,
       oldValue: previousStaff,
       newValue: null,
-      metadata: { parkStatus: patch.status, lostReason: patch.lostReason || '' },
+      metadata: { parkStatus: nextStatus, lostReason: parkReason },
     });
   } else if (patch.assignedTo && diff.oldValues.assignedTo !== undefined) {
     await LeadAssignment.create({
@@ -1643,7 +1678,8 @@ async function updatePipeline(user, id, body, meta) {
   }
   if (body.status === 'payment_received') throw new AppError('Enter the payment amount', 422);
   if (body.status) {
-    await update(user, id, {
+    const updated = await update(user, id, {
+      autoAssignOff: body.autoAssignOff,
       status: body.status,
       lostReason: body.lostReason || '',
       demoDate: body.demoDate,
@@ -1652,6 +1688,8 @@ async function updatePipeline(user, id, body, meta) {
       followUpTime: body.followUpTime,
       cancelReason: body.cancelReason,
     }, meta);
+    // A lead that went to the bucket left the pipeline, so there is nothing more to save on it.
+    if (BUCKET_PARK_STATUSES.includes(body.status) && !updated.data.assignedTo) return updated;
   }
   const lead = await findInScope(user, id);
   ownLead(user, lead);
@@ -1834,7 +1872,7 @@ async function pickCallsTodayIds(staffIds, dailyTarget) {
 }
 
 /** Up to 120 dials per staff, locked for the day. Called slots stay empty until tomorrow. New sheet leads still enter today. */
-async function todayCallQueue(user, query = {}) {
+async function todayCallQueue(user, query = {}, { idsOnly = false } = {}) {
   const timezone = 'Asia/Kolkata';
   const todayKey = dateKeyOf(new Date(), timezone);
   const { start, end } = dayBounds(todayKey, timezone);
@@ -1980,6 +2018,7 @@ async function todayCallQueue(user, query = {}) {
     });
   });
   const pageIds = ordered.map((row) => row.id);
+  if (idsOnly) return { data: pageIds };
   const pageDocs = pageIds.length
     ? await Lead.find({ _id: { $in: pageIds } })
       .populate('assignedTo', 'name employeeId role')
@@ -2030,6 +2069,12 @@ async function todayCallQueue(user, query = {}) {
   };
 }
 
+/** Every lead on the dial list, not only the page on screen. */
+async function todayCallIds(user, query = {}) {
+  const { data: ids } = await todayCallQueue(user, query, { idsOnly: true });
+  return { data: { ids, total: ids.length } };
+}
+
 /** Every lead of one Lead Management list, not only the page on screen. */
 async function leadIds(user, query = {}) {
   const filter = await buildLeadFilter(user, { ...query, view: '' });
@@ -2077,4 +2122,5 @@ module.exports = {
   updatePipeline,
   pipelineReport,
   todayCallQueue,
+  todayCallIds,
 };

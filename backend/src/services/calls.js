@@ -13,7 +13,7 @@ const { notifyMany } = require('./notify');
 const { getGeneral } = require('./settings');
 const { viewRange } = require('../utils/time');
 const { recordScope, leadScope, combine, isElevated, hasPermission } = require('./access');
-const { nextLeadCode } = require('./leads');
+const { nextLeadCode, create: createLead } = require('./leads');
 const recordingStore = require('./recordingStore');
 const wasted = require('./wasted');
 const { callEvent } = require('../validators/schemas');
@@ -35,16 +35,19 @@ async function attachAssignedLeads(rows) {
   const leads = phones.length && staffIds.length
     ? await Lead.find({
       deletedAt: null,
-      assignedTo: { $in: staffIds },
       $or: [{ phoneNormalized: { $in: phones } }, { alternatePhoneNormalized: { $in: phones } }],
-    }).select('leadCode name phoneNormalized alternatePhoneNormalized assignedTo').lean()
+    }).select('leadCode name phoneNormalized alternatePhoneNormalized assignedTo').populate('assignedTo', 'name').lean()
     : [];
   return rows.map((row) => {
     const staffId = String(row.staff?._id || row.staff || '');
     const phone = row.phoneNormalized;
-    const assigned = leads.find((lead) => String(lead.assignedTo) === staffId && (lead.phoneNormalized === phone || lead.alternatePhoneNormalized === phone));
+    const same = leads.filter((lead) => lead.phoneNormalized === phone || lead.alternatePhoneNormalized === phone);
+    const assigned = same.find((lead) => String(lead.assignedTo?._id || '') === staffId);
     return presentCall({
       ...row,
+      // A lead with this number that is not this employee's: another employee has it, or the bucket.
+      otherLead: !assigned && same.length ? { owner: same[0].assignedTo?.name || '' } : null,
+      canAddLead: !same.length && isValidPhone(phone),
       assignedLead: assigned ? { id: assigned._id, leadCode: assigned.leadCode, name: assigned.name } : null,
     });
   });
@@ -308,7 +311,7 @@ async function saveRecording({ recordingId, provider, call, lead, staff, device,
       type: 'call_recording',
       actor: staff,
       description: storageKey
-        ? `Recording ${recordingId} uploaded from the phone. Playback stays inside the CRM.`
+        ? 'Call recording uploaded from the phone. Playback stays inside the CRM.'
         : `Recording reference ${recordingId} stored. The audio file was not uploaded.`,
       metadata: { recordingId, provider, dataSource },
     });
@@ -629,12 +632,14 @@ async function uploadRecording(device, staff, file, body) {
     throw new AppError('Recording upload requires the employee to confirm consent on the phone', 422);
   }
   if (!file?.buffer?.length) throw new AppError('Choose an audio file the phone already saved', 422);
-  if (!String(file.mimetype || '').startsWith('audio/')) throw new AppError('Only an audio recording can be uploaded', 422);
-  const storageKey = recordingStore.saveLocal(file.buffer, file.mimetype);
-  const recordingId = body.recordingId || storageKey.slice(6);
+  if (!audioFile(file)) throw new AppError('Only an audio recording can be uploaded', 422);
+  const eventId = String(body.androidEventId || '');
   let call = null;
-  if (body.androidEventId) call = await CallLog.findOne({ device: device._id, androidEventId: String(body.androidEventId) });
-  if (!call && body.phone) {
+  if (eventId) {
+    // The app matched this file to one call, so nothing else may be guessed here.
+    call = await CallLog.findOne({ device: device._id, androidEventId: eventId });
+    if (!call) throw new AppError('The call of this recording was not found', 404);
+  } else if (body.phone) {
     const phoneNormalized = normalizePhone(body.phone);
     if (isValidPhone(phoneNormalized)) {
       call = await CallLog.findOne({
@@ -644,19 +649,33 @@ async function uploadRecording(device, staff, file, body) {
       }).sort({ startedAt: -1 });
     }
   }
-  const recording = await saveRecording({
-    recordingId,
-    provider: 'sim',
-    call,
-    staff,
-    device,
-    accessReference: '',
-    storageKey,
-    mimeType: file.mimetype,
-    byteSize: file.size,
-    status: 'available',
-    dataSource: 'android_sync',
-  });
+  // File names repeat between phones, so a recording is known by its phone and call.
+  const recordingId = `${device._id}:${eventId || body.recordingId || Date.now()}`;
+  const previous = await CallRecording.findOne({ recordingKey: `sim:${recordingId}` }).select('+storageKey');
+  if (previous?.storageKey && (!previous.storageKey.startsWith('local:') || recordingStore.openLocal(previous.storageKey))) {
+    return { data: { id: previous.id, linked: Boolean(call) }, message: 'This recording is already stored' };
+  }
+  const storageKey = recordingStore.saveLocal(file.buffer, file.mimetype);
+  let recording = previous;
+  if (previous) {
+    Object.assign(previous, { storageKey, mimeType: file.mimetype, byteSize: file.size, status: 'available' });
+    await previous.save();
+  } else {
+    recording = await saveRecording({
+      recordingId,
+      provider: 'sim',
+      call,
+      // The phone may have changed hands since the call.
+      staff: call && String(call.staff) !== String(staff._id) ? { _id: call.staff } : staff,
+      device,
+      accessReference: '',
+      storageKey,
+      mimeType: file.mimetype,
+      byteSize: file.size,
+      status: 'available',
+      dataSource: 'android_sync',
+    });
+  }
   if (call && !call.recordingId) {
     call.recordingId = recording.recordingId;
     await call.save();
@@ -854,19 +873,33 @@ async function listCalls(user, query) {
       .lean(),
     CallLog.countDocuments(filter),
   ]);
-  return { data: await wasted.attachToCalls(await attachAssignedLeads(rows)), meta: metaFor(page, limit, total) };
+  const presented = await attachRecordings(user, await attachAssignedLeads(rows));
+  return { data: await wasted.attachToCalls(presented), meta: metaFor(page, limit, total) };
 }
 
 // A call was attended when somebody actually picked up.
 const ATTENDED = { callType: { $ne: 'missed' }, $or: [{ status: 'connected' }, { durationSeconds: { $gt: 0 } }] };
 
 /** Every call with the same number as `callId`, on all dates, within what the user may see. */
+/** Dates chosen for one number. No dates means every call, and one empty side stays open. */
+async function historyDates(query) {
+  const from = query.startDate;
+  const to = query.endDate;
+  if (!from && !to && !query.preset) return {};
+  const { timezone } = await getGeneral();
+  const { start, end } = viewRange(query, timezone);
+  if (from && !to) return { startedAt: { $gte: start } };
+  if (to && !from) return { startedAt: { $lt: end } };
+  return { startedAt: { $gte: start, $lt: end } };
+}
+
 async function numberHistory(user, callId, query) {
   const scope = recordScope(user, { staff: 'staff' });
   const call = await CallLog.findOne(combine({ _id: callId }, scope)).select('phoneNormalized').lean();
   if (!call?.phoneNormalized) throw new AppError('Call not found', 404);
   const phone = call.phoneNormalized;
-  const filter = combine({ phoneNormalized: phone }, scope);
+  const everyCall = combine({ phoneNormalized: phone }, scope);
+  const filter = combine(everyCall, await historyDates(query));
   const { page, limit, skip } = paging(query);
   const samePhone = { deletedAt: null, $or: [{ phoneNormalized: phone }, { alternatePhoneNormalized: phone }] };
   const [rows, total, outgoing, attended, answered, talk, named, leads, allLeads] = await Promise.all([
@@ -876,7 +909,7 @@ async function numberHistory(user, callId, query) {
     CallLog.countDocuments(combine(filter, ATTENDED)),
     CallLog.countDocuments({ $and: [filter, ATTENDED, { callType: 'outgoing' }] }),
     CallLog.aggregate([{ $match: filter }, { $group: { _id: null, seconds: { $sum: '$durationSeconds' } } }]),
-    CallLog.findOne(combine(filter, { contactName: { $nin: ['', null] } })).sort({ startedAt: -1 }).select('contactName').lean(),
+    CallLog.findOne(combine(everyCall, { contactName: { $nin: ['', null] } })).sort({ startedAt: -1 }).select('contactName').lean(),
     Lead.find(combine(samePhone, leadScope(user))).select('leadCode name status assignedTo').populate('assignedTo', 'name').limit(10).lean(),
     Lead.countDocuments(samePhone),
   ]);
@@ -899,7 +932,9 @@ async function numberHistory(user, callId, query) {
         statusLabel: statuses.find((row) => row.key === lead.status)?.label || '', assignedTo: lead.assignedTo?.name || '',
       })),
       hiddenLead: !leads.length && allLeads > 0,
-      rows: rows.map((row) => ({
+      canAddLead: !allLeads && isValidPhone(phone),
+      rows: (await attachRecordings(user, rows)).map((row) => ({
+        audioId: row.audioId || '',
         id: String(row._id), startedAt: row.startedAt, callType: row.callType, attended: isAttended(row),
         durationSeconds: row.durationSeconds || 0, staffName: row.staff?.name || '—', notes: row.notes || '',
       })),
@@ -1093,9 +1128,61 @@ async function createLeadFromContact(user, id, meta) {
   return { data: lead, message: 'Lead created from the selected contact', status: 201 };
 }
 
+/** Adds the number of one call to Lead Management, for the employee who made the call. */
+async function createLeadFromCall(user, id, body, meta) {
+  const call = await CallLog.findOne(combine({ _id: id }, recordScope(user, { staff: 'staff' }))).select('phoneNormalized staff').lean();
+  if (!call?.phoneNormalized) throw new AppError('Call not found', 404);
+  const phone = call.phoneNormalized;
+  const result = await createLead(user, { ...body, phone: `+${phone}`, assignedTo: call.staff }, meta);
+  const leadId = result.data._id;
+  // Earlier calls with this number now belong to the lead, so its history is complete.
+  const unlinked = { phoneNormalized: phone, lead: null };
+  const linked = { $set: { lead: leadId, matchStatus: 'matched', candidateLeadIds: [leadId] } };
+  const calls = await CallLog.find(unlinked).select('startedAt').sort({ startedAt: 1 }).lean();
+  await Promise.all([
+    CallLog.updateMany(unlinked, linked),
+    SyncedContact.updateMany(unlinked, linked),
+    calls.length && Lead.updateOne({ _id: leadId }, {
+      $set: { firstContactAt: calls[0].startedAt, lastContactedAt: calls[calls.length - 1].startedAt },
+    }),
+  ]);
+  return { ...result, message: `${result.data.leadCode} added to Lead Management` };
+}
+
+/** Staff and team leaders hear only their own calls. Admin hears the branch, Owner and Super Admin everything. */
+async function recordingScope(user) {
+  if (isElevated(user)) return {};
+  if (user.role !== 'ADMIN') return { staff: user._id };
+  return { staff: { $in: await User.find({ branch: user.branch }).distinct('_id') } };
+}
+
+/** Adds the id of the stored audio to each call this user may listen to. */
+async function attachRecordings(user, rows) {
+  if (!rows.length || !hasPermission(user, 'recordings.view')) return rows;
+  const found = await CallRecording.find({
+    callLog: { $in: rows.map((row) => row._id) }, storageKey: { $nin: ['', null] }, ...await recordingScope(user),
+  }).select('callLog').lean();
+  const byCall = new Map(found.map((row) => [String(row.callLog), String(row._id)]));
+  return rows.map((row) => ({ ...row, audioId: byCall.get(String(row._id)) || '' }));
+}
+
+const RECORDING_DAYS = Math.max(1, Number(process.env.RECORDING_DAYS) || 50);
+
+async function removeExpiredRecordings(now = new Date()) {
+  const old = await CallRecording.find({
+    storageKey: /^local:/, createdAt: { $lt: new Date(now.getTime() - RECORDING_DAYS * 86400000) },
+  }).select('+storageKey').limit(500);
+  for (const row of old) {
+    recordingStore.removeLocal(row.storageKey);
+    if (row.callLog) await CallLog.updateOne({ _id: row.callLog, recordingId: row.recordingId }, { $unset: { recordingId: 1 } });
+    await row.deleteOne();
+  }
+  return old.length;
+}
+
 async function listRecordings(user, query) {
   const { page, limit, skip } = paging(query);
-  const filter = { ...recordScope(user, { staff: 'staff' }) };
+  const filter = await recordingScope(user);
   if (query.recordingId) filter.recordingId = query.recordingId.trim();
   if (query.leadId) filter.lead = query.leadId;
   if (query.q) filter.recordingId = { $regex: escapeRegex(query.q.trim()), $options: 'i' };
@@ -1103,14 +1190,15 @@ async function listRecordings(user, query) {
     CallRecording.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit)
       .populate('staff', 'name')
       .populate('lead', 'leadCode name')
+      .populate('callLog', 'phoneNormalized contactName startedAt durationSeconds')
       .lean(),
     CallRecording.countDocuments(filter),
   ]);
-  return { data: rows, meta: metaFor(page, limit, total) };
+  return { data: rows.map((row) => ({ ...row, phoneDisplay: formatPhone(row.callLog?.phoneNormalized) })), meta: metaFor(page, limit, total) };
 }
 
 async function revealRecording(user, id, meta) {
-  const recording = await CallRecording.findOne({ _id: id, ...recordScope(user, { staff: 'staff' }) }).select('+accessReference');
+  const recording = await CallRecording.findOne({ _id: id, ...await recordingScope(user) }).select('+accessReference');
   if (!recording) throw new AppError('Recording reference not found', 404);
   await recordAudit({
     user: user._id, username: user.username, action: 'recording.access', module: 'recordings', recordId: recording.id,
@@ -1210,7 +1298,7 @@ async function addCallNote(user, id, body, meta) {
 }
 
 async function playRecording(user, id, meta) {
-  const recording = await CallRecording.findOne({ _id: id, ...recordScope(user, { staff: 'staff' }) }).select('+accessReference +storageKey');
+  const recording = await CallRecording.findOne({ _id: id, ...await recordingScope(user) }).select('+accessReference +storageKey');
   if (!recording) throw new AppError('Recording not found', 404);
   const signed = await recordingStore.signPlayback(recording);
   await recordAudit({
@@ -1287,7 +1375,9 @@ module.exports = {
   summarizeCalls,
   listContacts,
   createLeadFromContact,
+  createLeadFromCall,
   listRecordings,
+  removeExpiredRecordings,
   revealRecording,
   playRecording,
   addCallNote,

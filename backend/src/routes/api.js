@@ -60,13 +60,13 @@ router.post('/android/recordings/upload', requireDevice, recordingUpload.single(
 router.get('/android/dial/next', requireDevice, action((req) => calls.claimDial(req.device, req.user)));
 router.post('/android/dial/:id/result', requireDevice, id, validate({ body: schemas.dialResult }), action((req) => calls.finishDial(req.device, req.user, req.params.id, req.body)));
 router.get('/call-recordings/stream/:token', (req, res) => {
-  const fs = require('fs');
   const recordingStore = require('../services/recordingStore');
   const stream = recordingStore.readStream(req.params.token);
   if (!stream) return res.status(404).json({ success: false, message: 'This playback link has expired', data: null });
   res.setHeader('Content-Type', stream.mime);
   res.setHeader('Cache-Control', 'private, no-store');
-  fs.createReadStream(stream.file).pipe(res);
+  // Sends parts of the file on request, so the player can jump to any point.
+  return res.sendFile(stream.file, { cacheControl: false });
 });
 
 router.use(requireAuth);
@@ -188,10 +188,12 @@ router.post('/followups/:id/remind', requirePermission('followups.manage'), id, 
 router.post('/followups/reassign', requirePermission('followups.manage'), validate({ body: schemas.reassign }), action((req, meta) => followups.reassignFromStaff(req.user, req.body, meta)));
 
 router.get('/calls/analytics', requirePermission('calls.view'), q, action((req) => calls.analytics(req.user, req.query)));
+router.get('/calls/today-queue/ids', requirePermission('leads.delete'), q, action((req) => leads.todayCallIds(req.user, req.query)));
 router.get('/calls/today-queue', requirePermission('calls.view'), q, action((req) => leads.todayCallQueue(req.user, req.query)));
 router.get('/calls/employees/export', requirePermission('calls.view'), q, action((req) => calls.exportEmployees(req.user, req.query)));
 router.get('/calls/staff/:id', requirePermission('calls.view'), id, q, action((req) => calls.employeeReport(req.user, req.params.id, req.query)));
 router.get('/calls', requirePermission('calls.view'), q, action((req) => calls.listCalls(req.user, req.query)));
+router.post('/calls/:id/create-lead', requirePermission('leads.create'), id, validate({ body: schemas.callLead }), action((req, meta) => calls.createLeadFromCall(req.user, req.params.id, req.body, meta)));
 router.get('/calls/:id/number-history', requirePermission('calls.view'), id, q, action((req) => calls.numberHistory(req.user, req.params.id, req.query)));
 router.post('/calls/manual', requirePermission('calls.manual'), validate({ body: schemas.manualCall }), action((req, meta) => calls.createManual(req.user, req.body, meta)));
 router.post('/calls/dial', requirePermission('calls.manual'), validate({ body: schemas.dialRequest }), action((req) => calls.queueDial(req.user, req.body)));

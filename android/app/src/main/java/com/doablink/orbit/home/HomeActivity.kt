@@ -11,6 +11,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.doablink.orbit.dial.DialActivity
+import com.doablink.orbit.recordings.RecordingFolder
 import com.doablink.orbit.shell.AppActivity
 import com.doablink.orbit.shell.PhoneLink
 import com.doablink.orbit.workers.OrbitSync
@@ -19,12 +20,8 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
-        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        getSharedPreferences("orbit", MODE_PRIVATE).edit()
-            .putString("recordingTree", uri.toString())
-            .putBoolean("recordingUpload", true)
-            .apply()
-        status.text = "Recordings in this folder will upload on the next sync. This app does not record the call itself."
+        RecordingFolder.save(this, uri)
+        status.text = "Call recordings in this folder are sent to the CRM after each call. This app does not record the call itself."
         OrbitSync.now(this)
     }
 
@@ -46,7 +43,7 @@ class HomeActivity : AppCompatActivity() {
                 textSize = 24f
             })
             addView(TextView(this@HomeActivity).apply {
-                text = "This phone sends new SIM calls to DoablinkOrbit about every 15 minutes. A call queued from the CRM asks you to confirm it, then uses this phone's SIM. A recording uploads only from a folder you choose, and only if the dialer already saved the file."
+                text = "This phone sends each SIM call to DoablinkOrbit after it ends, and checks again about every 15 minutes. A call queued from the CRM asks you to confirm it, then uses this phone's SIM. Call recordings made by this phone's own dialer are sent from the folder you choose."
                 setPadding(0, 16, 0, 24)
             })
             addView(Button(this@HomeActivity).apply {
@@ -62,7 +59,7 @@ class HomeActivity : AppCompatActivity() {
             })
             addView(Button(this@HomeActivity).apply {
                 text = "Choose recording folder"
-                setOnClickListener { folder.launch(null) }
+                setOnClickListener { folder.launch(RecordingFolder.suggestion()) }
             })
             addView(Button(this@HomeActivity).apply {
                 text = "Allow background sync"

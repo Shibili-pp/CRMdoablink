@@ -10,6 +10,7 @@ const { applyWeekendAutoAssignRule } = require('../services/assignAllow');
 const { processRnpReminders, moveRnpToBucketAfterWork } = require('../services/rnp');
 const { moveUtcToBucketAfterWork } = require('../services/utc');
 const { moveStaleUntouchedToBucket } = require('../services/freshAging');
+const { removeExpiredRecordings } = require('../services/calls');
 const { zonedParts, dateKeyFromDate, addCalendarDays } = require('../utils/time');
 
 // Skips a run while the previous one of the same job is still working.
@@ -76,6 +77,14 @@ function startJobs() {
       else if (sheet.blocked) { /* awaiting allow */ }
     } catch (error) {
       console.error('Auto-assign job failed:', error.message);
+    }
+  });
+  every('20 * * * *', async () => {
+    try {
+      const removed = await removeExpiredRecordings();
+      if (removed) console.log(`Old call recordings removed: ${removed}`);
+    } catch (error) {
+      console.error('Recording cleanup failed:', error.message);
     }
   });
   every('5 * * * *', async () => {

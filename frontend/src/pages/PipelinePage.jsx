@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Phone } from 'lucide-react';
 import api from '../api/client';
+import { AutoAssignModal, asksAutoAssign } from '../components/AutoAssign';
 import DemoCancelModal, { DEMO_CANCEL_STATUSES, DEMO_OVER_STATUSES } from '../components/DemoCancelModal';
 import DemoScheduleModal, { DEMO_GATE_STATUSES } from '../components/DemoScheduleModal';
 import FollowUpDateModal, { FOLLOWUP_GATE_STATUSES } from '../components/FollowUpDateModal';
@@ -18,6 +19,7 @@ function localPhone(row) {
 
 function PipelineRow({ row, statuses, leadRoles, leadFirms, toast, onSaved, onClaim }) {
   const navigate = useNavigate();
+  const { user } = useApp();
   const [form, setForm] = useState({
     consultancyName: row.consultancyName || '',
     proposedPlan: row.proposedPlan ?? '',
@@ -28,6 +30,7 @@ function PipelineRow({ row, statuses, leadRoles, leadFirms, toast, onSaved, onCl
   const [demoOutcomePrompt, setDemoOutcomePrompt] = useState(null);
   const [followUpPrompt, setFollowUpPrompt] = useState(null);
   const [parkPrompt, setParkPrompt] = useState(null);
+  const [autoPrompt, setAutoPrompt] = useState(null);
 
   useEffect(() => {
     setForm({
@@ -49,7 +52,25 @@ function PipelineRow({ row, statuses, leadRoles, leadFirms, toast, onSaved, onCl
     }
   };
 
+  const continueStatus = async (status, choice) => {
+    if (BUCKET_PARK_STATUSES.includes(status)) {
+      setParkPrompt({ status, ...choice });
+      return;
+    }
+    let lostReason = '';
+    if (status === 'lost') {
+      lostReason = window.prompt('Why was this lead lost?', row.lostReason || '') || '';
+      if (!lostReason) return;
+    }
+    setForm({ ...form, status });
+    await save({ status, lostReason, ...choice });
+  };
+
   const changeStatus = async (status) => {
+    if (asksAutoAssign(status, row, user)) {
+      setAutoPrompt({ status });
+      return;
+    }
     if (status === 'payment_received') {
       onClaim(row);
       return;
@@ -66,17 +87,7 @@ function PipelineRow({ row, statuses, leadRoles, leadFirms, toast, onSaved, onCl
       setFollowUpPrompt({ status });
       return;
     }
-    if (BUCKET_PARK_STATUSES.includes(status)) {
-      setParkPrompt({ status });
-      return;
-    }
-    let lostReason = '';
-    if (status === 'lost') {
-      lostReason = window.prompt('Why was this lead lost?', row.lostReason || '') || '';
-      if (!lostReason) return;
-    }
-    setForm({ ...form, status });
-    await save({ status, lostReason });
+    await continueStatus(status);
   };
 
   const color = LEAD_STATUS_COLORS[form.status] || { bg: '#fff', fg: '#334155' };
@@ -172,16 +183,26 @@ function PipelineRow({ row, statuses, leadRoles, leadFirms, toast, onSaved, onCl
         }}
       />
     )}
+    {autoPrompt && (
+      <AutoAssignModal
+        leadName={row.name}
+        status={autoPrompt.status}
+        statusLabel={statuses.find((item) => item.key === autoPrompt.status)?.label || autoPrompt.status}
+        onCancel={() => setAutoPrompt(null)}
+        onChoose={(autoAssignOff) => { setAutoPrompt(null); continueStatus(autoPrompt.status, { autoAssignOff }); }}
+      />
+    )}
     {parkPrompt && (
       <LostReasonModal
         leadName={row.name}
+        stays={parkPrompt.autoAssignOff ?? row.autoAssignOff}
         statusLabel={statuses.find((item) => item.key === parkPrompt.status)?.label || parkPrompt.status}
         onCancel={() => setParkPrompt(null)}
         onConfirm={async ({ lostReason }) => {
-          const ok = await save({ status: parkPrompt.status, lostReason });
+          const ok = await save({ status: parkPrompt.status, lostReason, autoAssignOff: parkPrompt.autoAssignOff });
           if (ok) {
             setParkPrompt(null);
-            toast(`Moved to bucket · ${statuses.find((item) => item.key === parkPrompt.status)?.label || parkPrompt.status}`);
+            toast(`${(parkPrompt.autoAssignOff ?? row.autoAssignOff) ? 'Status updated' : 'Moved to bucket'} · ${statuses.find((item) => item.key === parkPrompt.status)?.label || parkPrompt.status}`);
             onSaved();
           }
         }}

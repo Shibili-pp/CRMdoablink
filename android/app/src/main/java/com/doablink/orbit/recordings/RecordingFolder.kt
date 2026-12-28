@@ -1,45 +1,85 @@
 package com.doablink.orbit.recordings
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
-import androidx.documentfile.provider.DocumentFile
-import org.json.JSONArray
+import android.os.Build
+import android.provider.DocumentsContract
+import com.doablink.orbit.shell.PhoneLink
 
+/** The folder where this phone's own dialer saves call recordings. Staff choose it once. */
 object RecordingFolder {
-    data class SavedRecording(val name: String, val mime: String, val bytes: ByteArray, val phone: String, val androidEventId: String)
-
-    fun pending(context: Context, tree: String, sinceMillis: Long, events: JSONArray): List<SavedRecording> {
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return emptyList()
-        val found = mutableListOf<SavedRecording>()
-        collect(context, root, sinceMillis, events, found)
-        return found.take(5)
+    data class AudioFile(val uri: Uri, val name: String, val mime: String, val savedAt: Long, val size: Long) {
+        val key get() = "$name|$savedAt"
     }
 
-    private fun collect(context: Context, file: DocumentFile, sinceMillis: Long, events: JSONArray, found: MutableList<SavedRecording>) {
-        if (found.size >= 5) return
-        if (file.isDirectory) {
-            file.listFiles().forEach { collect(context, it, sinceMillis, events, found) }
-            return
-        }
-        val mime = file.type.orEmpty()
-        if (!mime.startsWith("audio/")) return
-        if (file.lastModified() <= sinceMillis) return
-        if (file.length() <= 0L || file.length() > 20L * 1024L * 1024L) return
-        val name = file.name ?: return
-        val match = matchCall(name, events)
-        val bytes = context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() } ?: return
-        found.add(SavedRecording(name, mime, bytes, match.first, match.second))
+    private const val MAX_DEPTH = 3
+    private const val STORAGE = "com.android.externalstorage.documents"
+    private val TYPES = mapOf(
+        "m4a" to "audio/mp4", "mp4" to "audio/mp4", "aac" to "audio/aac", "mp3" to "audio/mpeg",
+        "amr" to "audio/amr", "3gp" to "audio/3gpp", "wav" to "audio/wav", "ogg" to "audio/ogg", "opus" to "audio/ogg"
+    )
+
+    fun save(context: Context, uri: Uri) {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val prefs = PhoneLink.prefs(context)
+        val edit = prefs.edit().putString("recordingTree", uri.toString())
+        // Older recordings stay on the phone: only the last day and everything after it is sent.
+        if (!prefs.contains("recordingSince")) edit.putLong("recordingSince", System.currentTimeMillis() - 86_400_000L)
+        edit.apply()
     }
 
-    private fun matchCall(fileName: String, events: JSONArray): Pair<String, String> {
-        val digits = fileName.filter { it.isDigit() }
-        if (digits.length < 10) return "" to ""
-        val tail = digits.takeLast(10)
-        for (index in 0 until events.length()) {
-            val event = events.optJSONObject(index) ?: continue
-            val phone = event.optString("phone").filter { it.isDigit() }
-            if (phone.endsWith(tail)) return event.optString("phone") to event.optString("androidEventId")
+    /** The chosen folder, or null when none is chosen or the phone has taken the access back. */
+    fun chosen(context: Context): Uri? {
+        val saved = PhoneLink.prefs(context).getString("recordingTree", null) ?: return null
+        val uri = Uri.parse(saved)
+        return uri.takeIf { context.contentResolver.persistedUriPermissions.any { row -> row.uri == uri && row.isReadPermission } }
+    }
+
+    /** Where the folder chooser opens. When a phone has no such folder, Android opens its default place. */
+    fun suggestion(): Uri {
+        val maker = Build.MANUFACTURER.lowercase()
+        val path = when {
+            maker.contains("samsung") -> "Recordings/Call"
+            maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco") -> "MIUI/sound_recorder/call_rec"
+            else -> "Recordings"
         }
-        return tail to ""
+        return DocumentsContract.buildDocumentUri(STORAGE, "primary:$path")
+    }
+
+    /** Audio files saved after `since`, oldest first. */
+    fun list(context: Context, tree: Uri, since: Long): List<AudioFile> {
+        val found = mutableListOf<AudioFile>()
+        collect(context, tree, DocumentsContract.getTreeDocumentId(tree), since, 0, found)
+        return found.sortedBy { it.savedAt }
+    }
+
+    private fun collect(context: Context, tree: Uri, folderId: String, since: Long, depth: Int, found: MutableList<AudioFile>) {
+        val folders = mutableListOf<String>()
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId)
+        context.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1).orEmpty()
+                val type = cursor.getString(2).orEmpty()
+                if (type == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    folders.add(id)
+                    continue
+                }
+                val mime = TYPES[name.substringAfterLast('.', "").lowercase()] ?: type.takeIf { it.startsWith("audio/") } ?: continue
+                val savedAt = cursor.getLong(3)
+                val size = cursor.getLong(4)
+                if (savedAt <= since || size <= 0L) continue
+                found.add(AudioFile(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, mime, savedAt, size))
+            }
+        }
+        if (depth < MAX_DEPTH) folders.forEach { collect(context, tree, it, since, depth + 1, found) }
     }
 }

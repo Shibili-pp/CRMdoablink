@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/client';
+import LeadForm from '../components/LeadForm';
 import LeadUpload from '../components/LeadUpload';
-import { DataTable, Field, FirmBadge, Modal, Page } from '../components/ui';
+import { DataTable, FirmBadge, Modal, Page } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
-
-const empty = { name: '', phone: '', alternatePhone: '', email: '', company: '', consultancyName: '', district: '', city: '', state: '', country: 'India', source: '', leadRole: '', firm: '', priority: 'high', expectedRevenue: 0, notes: '', comment: '', remarks: '' };
 
 export default function BucketPage() {
   const { toast, can } = useApp();
@@ -21,8 +20,6 @@ export default function BucketPage() {
   const [selected, setSelected] = useState([]);
   const [staffId, setStaffId] = useState('');
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState(empty);
-  const [sources, setSources] = useState([]);
   const [leadRoles, setLeadRoles] = useState([]);
   const [leadFirms, setLeadFirms] = useState([]);
   const [roleFilter, setRoleFilter] = useState('');
@@ -87,21 +84,16 @@ export default function BucketPage() {
   useEffect(() => { setSelected([]); }, [roleFilter, firmFilter, search]);
   useEffect(() => {
     api.get('/api/v1/meta').then((response) => {
-      setSources(response.data.data.sources || []);
       setLeadRoles(response.data.data.leadRoles || []);
       setLeadFirms(response.data.data.leadFirms || []);
     }).catch(() => {});
   }, []);
 
-  const save = async (event) => {
-    event.preventDefault();
-    try {
-      await api.post('/api/v1/leads', { ...form, expectedRevenue: Number(form.expectedRevenue) || 0 });
-      toast('Lead added to the bucket');
-      setOpen(false);
-      setForm(empty);
-      load();
-    } catch (error) { toast(messageFrom(error), 'error'); }
+  const save = async (form) => {
+    await api.post('/api/v1/leads', form);
+    toast('Lead added to the bucket');
+    setOpen(false);
+    load();
   };
 
   const toggle = (id) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
@@ -381,36 +373,7 @@ export default function BucketPage() {
       />
       {open && (
         <Modal title="New lead" onClose={() => setOpen(false)}>
-          <form className="form-grid" onSubmit={save}>
-            <Field label="Name"><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></Field>
-            <Field label="Phone"><input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} required /></Field>
-            <Field label="Client">
-              <select aria-label="Client type" value={form.leadRole} onChange={(event) => setForm({ ...form, leadRole: event.target.value })} required>
-                <option value="">Choose</option>
-                {leadRoles.map((role) => <option key={role.key} value={role.key}>{role.label}</option>)}
-              </select>
-            </Field>
-            <Field label="Firm">
-              <select aria-label="Firm" value={form.firm} onChange={(event) => setForm({ ...form, firm: event.target.value })} required>
-                <option value="">Choose</option>
-                {leadFirms.map((firm) => <option key={firm.key} value={firm.key}>{firm.label}</option>)}
-              </select>
-            </Field>
-            <Field label="Alternate phone"><input value={form.alternatePhone} onChange={(event) => setForm({ ...form, alternatePhone: event.target.value })} /></Field>
-            <Field label="Email"><input value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></Field>
-            <Field label="Company"><input value={form.company} onChange={(event) => setForm({ ...form, company: event.target.value })} /></Field>
-            <Field label="Consultancy name"><input value={form.consultancyName} onChange={(event) => setForm({ ...form, consultancyName: event.target.value })} /></Field>
-            <Field label="Source"><select value={form.source} onChange={(event) => setForm({ ...form, source: event.target.value })} required><option value="">Choose</option>{sources.map((source) => <option key={source}>{source}</option>)}</select></Field>
-            <Field label="District"><input value={form.district} onChange={(event) => setForm({ ...form, district: event.target.value })} /></Field>
-            <Field label="City"><input value={form.city} onChange={(event) => setForm({ ...form, city: event.target.value })} /></Field>
-            <Field label="State"><input value={form.state} onChange={(event) => setForm({ ...form, state: event.target.value })} /></Field>
-            <Field label="Priority"><select value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })}>{['low', 'medium', 'high', 'urgent'].map((item) => <option key={item}>{item}</option>)}</select></Field>
-            <Field label="Expected revenue"><input type="number" min="0" value={form.expectedRevenue} onChange={(event) => setForm({ ...form, expectedRevenue: event.target.value })} /></Field>
-            <Field label="Comment" full><textarea value={form.comment} onChange={(event) => setForm({ ...form, comment: event.target.value })} /></Field>
-            <Field label="Remark" full><textarea value={form.remarks} onChange={(event) => setForm({ ...form, remarks: event.target.value })} /></Field>
-            <Field label="Notes" full><textarea value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></Field>
-            <div className="full actions"><button className="btn" type="submit">Save lead</button></div>
-          </form>
+          <LeadForm onSave={save} />
         </Modal>
       )}
     </Page>

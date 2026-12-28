@@ -178,6 +178,7 @@ async function moveRnpToBucketAfterWork() {
     deletedAt: null,
     status: 'rnp',
     assignedTo: { $ne: null },
+    autoAssignOff: { $ne: true },
   }).limit(500);
 
   if (!leads.length) return { moved: 0, held: 0, disqualified: 0 };
@@ -381,6 +382,7 @@ async function autoAssignRnpLeads(options = {}) {
   const leads = await Lead.find({
     deletedAt: null,
     assignedTo: null,
+    autoAssignOff: { $ne: true },
     status: 'rnp',
     leadRole: { $nin: [null, ''] },
   }).sort({ rnpMarkedAt: 1, createdAt: 1 }).limit(400).lean();

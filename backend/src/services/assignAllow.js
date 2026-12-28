@@ -272,15 +272,15 @@ async function listAssignableStaff(now, onLeave) {
 async function bucketCounts() {
   const [sheetByRole, rnpByRole, utcByRole, bulkByRole] = await Promise.all([
     Lead.aggregate([
-      { $match: { deletedAt: null, assignedTo: null, fromSheet: true, leadRole: { $nin: [null, ''] } } },
+      { $match: { deletedAt: null, assignedTo: null, autoAssignOff: { $ne: true }, fromSheet: true, leadRole: { $nin: [null, ''] } } },
       { $group: { _id: '$leadRole', count: { $sum: 1 } } },
     ]),
     Lead.aggregate([
-      { $match: { deletedAt: null, assignedTo: null, status: 'rnp', leadRole: { $nin: [null, ''] } } },
+      { $match: { deletedAt: null, assignedTo: null, autoAssignOff: { $ne: true }, status: 'rnp', leadRole: { $nin: [null, ''] } } },
       { $group: { _id: '$leadRole', count: { $sum: 1 } } },
     ]),
     Lead.aggregate([
-      { $match: { deletedAt: null, assignedTo: null, status: 'utc', leadRole: { $nin: [null, ''] } } },
+      { $match: { deletedAt: null, assignedTo: null, autoAssignOff: { $ne: true }, status: 'utc', leadRole: { $nin: [null, ''] } } },
       { $group: { _id: '$leadRole', count: { $sum: 1 } } },
     ]),
     Lead.aggregate([
@@ -288,6 +288,7 @@ async function bucketCounts() {
         $match: {
           deletedAt: null,
           assignedTo: null,
+          autoAssignOff: { $ne: true },
           fromSheet: { $ne: true },
           status: { $nin: ['rnp', 'utc', 'disqualified', 'not_interested'] },
           leadRole: { $nin: [null, ''] },

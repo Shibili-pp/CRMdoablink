@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MessageCircle, Phone } from 'lucide-react';
 import api from '../api/client';
+import { AutoAssignCard, AutoAssignModal, asksAutoAssign } from '../components/AutoAssign';
+import CallAudio from '../components/CallAudio';
 import DemoCancelModal, { DEMO_CANCEL_STATUSES, DEMO_OVER_STATUSES } from '../components/DemoCancelModal';
 import DemoScheduleModal, { DEMO_GATE_STATUSES } from '../components/DemoScheduleModal';
 import FollowUpDateModal, { FOLLOWUP_GATE_STATUSES } from '../components/FollowUpDateModal';
@@ -13,7 +15,7 @@ import { statusesForClient } from '../utils/statusClients';
 export default function LeadDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { can, toast, confirm } = useApp();
+  const { user, can, toast, confirm } = useApp();
   const [lead, setLead] = useState(null);
   const [timeline, setTimeline] = useState([]);
   const [people, setPeople] = useState(null);
@@ -35,6 +37,7 @@ export default function LeadDetailPage() {
   const [demoOutcomePrompt, setDemoOutcomePrompt] = useState(null);
   const [followUpPrompt, setFollowUpPrompt] = useState(null);
   const [parkPrompt, setParkPrompt] = useState(null);
+  const [autoPrompt, setAutoPrompt] = useState(null);
   const load = () => {
     Promise.all([
       api.get(`/api/v1/leads/${id}`),
@@ -65,6 +68,7 @@ export default function LeadDetailPage() {
       lostReason = window.prompt('Why was this lead lost?', lead.lostReason || '') || '';
       if (!lostReason) return false;
     }
+    const parks = BUCKET_PARK_STATUSES.includes(status) && !(extra.autoAssignOff ?? lead.autoAssignOff);
     const skipPipelineAsk = BUCKET_PARK_STATUSES.includes(status);
     const add = !skipPipelineAsk && !lead.inPipeline && await confirm({
       title: 'Add to pipeline?',
@@ -75,7 +79,7 @@ export default function LeadDetailPage() {
     try {
       await api.patch(`/api/v1/leads/${id}`, { status, lostReason, ...extra });
       if (add) await api.post(`/api/v1/leads/${id}/pipeline`);
-      toast(BUCKET_PARK_STATUSES.includes(status)
+      toast(parks
         ? `Moved to bucket · ${statuses.find((item) => item.key === status)?.label || status}`
         : DEMO_GATE_STATUSES.includes(status)
           ? 'Upcoming demo set · added to Follow-ups'
@@ -86,8 +90,8 @@ export default function LeadDetailPage() {
               : FOLLOWUP_GATE_STATUSES.includes(status)
                 ? 'Status updated · follow-up added'
                 : (add ? 'Status updated and added to pipeline' : 'Status updated'));
-      if (BUCKET_PARK_STATUSES.includes(status)) {
-        navigate('/bucket');
+      if (parks) {
+        navigate(can('leads.assign') ? '/lead-bucket' : '/leads');
         return true;
       }
       load();
@@ -98,8 +102,17 @@ export default function LeadDetailPage() {
     }
   };
 
+  const continueStatus = async (status, choice) => {
+    if (BUCKET_PARK_STATUSES.includes(status)) setParkPrompt({ status, ...choice });
+    else await applyStatus(status, choice);
+  };
+
   const changeStatus = async (status) => {
     if (status === lead.status) return;
+    if (asksAutoAssign(status, lead, user)) {
+      setAutoPrompt({ status });
+      return;
+    }
     if (DEMO_GATE_STATUSES.includes(status)) {
       setDemoPrompt({ status });
       return;
@@ -112,11 +125,7 @@ export default function LeadDetailPage() {
       setFollowUpPrompt({ status });
       return;
     }
-    if (BUCKET_PARK_STATUSES.includes(status)) {
-      setParkPrompt({ status });
-      return;
-    }
-    await applyStatus(status);
+    await continueStatus(status);
   };
 
   const addNote = async (event) => {
@@ -355,6 +364,8 @@ export default function LeadDetailPage() {
         </article>
       )}
 
+      {can('leads.edit') && <AutoAssignCard lead={lead} onChanged={({ moved }) => (moved && user?.role === 'STAFF' ? navigate('/leads') : load())} />}
+
       {can('followups.manage') && (
         <article className="card lead-block">
           <h3>Follow-up</h3>
@@ -385,6 +396,7 @@ export default function LeadDetailPage() {
           <article key={call._id}>
             <strong>{call.callType} · {call.status}</strong>
             <div className="muted">{call.staff?.name || 'Employee'} · {new Date(call.startedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} · {duration(call.durationSeconds)} · {call.dataSource}</div>
+            {call.audioId && <CallAudio id={call.audioId} label="call recording" />}
             {call.notes && <p>{call.notes}</p>}
           </article>
         ))}
@@ -480,13 +492,23 @@ export default function LeadDetailPage() {
           }}
         />
       )}
+      {autoPrompt && (
+        <AutoAssignModal
+          leadName={lead.name}
+          status={autoPrompt.status}
+          statusLabel={statuses.find((item) => item.key === autoPrompt.status)?.label || autoPrompt.status}
+          onCancel={() => setAutoPrompt(null)}
+          onChoose={(autoAssignOff) => { setAutoPrompt(null); continueStatus(autoPrompt.status, { autoAssignOff }); }}
+        />
+      )}
       {parkPrompt && (
         <LostReasonModal
           leadName={lead.name}
+          stays={parkPrompt.autoAssignOff ?? lead.autoAssignOff}
           statusLabel={statuses.find((item) => item.key === parkPrompt.status)?.label || parkPrompt.status}
           onCancel={() => setParkPrompt(null)}
           onConfirm={async ({ lostReason }) => {
-            const ok = await applyStatus(parkPrompt.status, { lostReason });
+            const ok = await applyStatus(parkPrompt.status, { lostReason, autoAssignOff: parkPrompt.autoAssignOff });
             if (ok) setParkPrompt(null);
           }}
         />

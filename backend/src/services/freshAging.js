@@ -115,6 +115,7 @@ async function moveStaleUntouchedToBucket() {
     deletedAt: null,
     status: { $in: UNTOUCHED_STATUSES },
     assignedTo: { $ne: null },
+    autoAssignOff: { $ne: true },
     assignmentDate: { $ne: null, $lt: cutoff },
     $or: [
       { untouchedParkedAt: null },

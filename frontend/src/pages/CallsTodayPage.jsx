@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Phone } from 'lucide-react';
 import api from '../api/client';
@@ -26,6 +26,11 @@ export default function CallsTodayPage() {
   const [loading, setLoading] = useState(true);
   const [leadRoles, setLeadRoles] = useState([]);
   const [leadFirms, setLeadFirms] = useState([]);
+  const [selected, setSelected] = useState([]);
+  const [working, setWorking] = useState('');
+  const canDelete = can('leads.delete');
+  const latestStaff = useRef(staffId);
+  latestStaff.current = staffId;
 
   useEffect(() => {
     if (!canFilterStaff) return;
@@ -56,7 +61,46 @@ export default function CallsTodayPage() {
   };
 
   useEffect(() => { load(); }, [staffId, page]);
-  useEffect(() => { setPage(1); }, [staffId]);
+  useEffect(() => { setPage(1); setSelected([]); }, [staffId]);
+
+  const toggleSelected = (id) => setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+
+  const selectAll = async () => {
+    setWorking('Selecting…');
+    try {
+      const response = await api.get(`/api/v1/calls/today-queue/ids${staffId ? `?staff=${staffId}` : ''}`);
+      if (latestStaff.current === staffId) setSelected(response.data.data?.ids || []);
+    } catch (error) {
+      toast(messageFrom(error), 'error');
+    } finally {
+      setWorking('');
+    }
+  };
+
+  const deleteSelected = async () => {
+    if (!canDelete || !selected.length || working) return;
+    const total = selected.length;
+    if (!window.confirm(`Delete ${total} selected lead${total === 1 ? '' : 's'}? This includes selected leads on other pages. They are removed from the whole CRM, not only from Calls Today, and cannot be brought back.`)) return;
+    let deleted = 0;
+    let sent = 0;
+    try {
+      while (sent < total) {
+        setWorking(total > 500 ? `Deleting ${sent} of ${total}…` : 'Deleting…');
+        const leadIds = selected.slice(sent, sent + 500);
+        const response = await api.post('/api/v1/leads/bulk/delete', { leadIds });
+        deleted += response.data.data?.deleted || 0;
+        sent += leadIds.length;
+      }
+      toast(deleted ? `Deleted ${deleted} lead${deleted === 1 ? '' : 's'}` : 'No leads were deleted');
+    } catch (error) {
+      toast(`${messageFrom(error)}${deleted ? ` ${deleted} were deleted. The rest are still selected.` : ''}`, 'error');
+    } finally {
+      setSelected(selected.slice(sent));
+      setWorking('');
+    }
+    if (page === 1) load();
+    else setPage(1);
+  };
 
   const selectedName = staffId
     ? (people.find((person) => String(person.id || person._id) === String(staffId))?.name || 'Selected staff')
@@ -88,6 +132,7 @@ export default function CallsTodayPage() {
             <select
               aria-label="Staff filter"
               value={staffId}
+              disabled={Boolean(working)}
               onChange={(event) => setStaffId(event.target.value)}
             >
               <option value="">All staff under you</option>
@@ -120,6 +165,15 @@ export default function CallsTodayPage() {
         </p>
       </section>
 
+      {canDelete && (
+        <div className="reassign-bar">
+          <button className="btn secondary" type="button" onClick={selectAll} disabled={Boolean(working) || loading || !meta.total}>Select all ({meta.total || 0})</button>
+          {(working || selected.length > 0) && <span role="status">{working || `${selected.length} selected`}</span>}
+          {selected.length > 0 && <button className="btn danger" type="button" disabled={Boolean(working)} onClick={deleteSelected}>Delete {selected.length}</button>}
+          {selected.length > 0 && <button className="btn secondary" type="button" disabled={Boolean(working)} onClick={() => setSelected([])}>Clear</button>}
+        </div>
+      )}
+
       <DataTable
         className="lead-book"
         loading={loading}
@@ -135,6 +189,14 @@ export default function CallsTodayPage() {
           return '';
         }}
         columns={[
+          ...(canDelete ? [{
+            key: 'pick',
+            label: 'Select',
+            cellClass: 'lead-pick',
+            render: (row) => (
+              <input type="checkbox" aria-label={`Select ${row.name}`} checked={selected.includes(row._id)} disabled={Boolean(working)} onClick={(event) => event.stopPropagation()} onChange={() => toggleSelected(row._id)} />
+            ),
+          }] : []),
           { key: 'assignedAt', label: 'Assigned', render: (row) => clock(row.assignmentDate) },
           ...(canFilterStaff ? [{ key: 'staff', label: 'Staff', render: (row) => row.assignedTo?.name || '—' }] : []),
           { key: 'leadCode', label: 'Lead ID' },

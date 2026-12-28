@@ -1,12 +1,18 @@
 package com.doablink.orbit.api
 
+import android.content.ContentResolver
+import com.doablink.orbit.recordings.RecordingFolder
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class OrbitApi(private val baseUrl: String) {
@@ -29,7 +35,7 @@ class OrbitApi(private val baseUrl: String) {
             .put("manufacturer", android.os.Build.MANUFACTURER)
             .put("model", android.os.Build.MODEL)
             .put("osVersion", android.os.Build.VERSION.RELEASE)
-            .put("appVersion", "0.3.5")
+            .put("appVersion", "0.3.6")
             .put("consentAccepted", true)
             .put("contactsConsent", contactsGranted)
             .put("callLogPermission", if (callLogGranted) "granted" else "denied")
@@ -72,14 +78,23 @@ class OrbitApi(private val baseUrl: String) {
         post("/android/dial/$id/result", JSONObject().put("status", status).put("reason", reason), deviceToken)
     }
 
-    fun uploadRecording(deviceToken: String, fileName: String, mime: String, bytes: ByteArray, phone: String, androidEventId: String) {
+    /** False when the CRM refuses this file for good. Other failures throw, so the file is tried again later. */
+    fun uploadRecording(deviceToken: String, resolver: ContentResolver, file: RecordingFolder.AudioFile, phone: String, androidEventId: String): Boolean {
+        // Read straight from storage, so a long recording does not fill the phone's memory.
+        val audio = object : RequestBody() {
+            override fun contentType() = file.mime.toMediaType()
+            override fun contentLength() = file.size
+            override fun writeTo(sink: BufferedSink) {
+                val input = resolver.openInputStream(file.uri) ?: throw IOException("The recording could not be opened")
+                input.source().use { sink.writeAll(it) }
+            }
+        }
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("consentAccepted", "true")
             .addFormDataPart("phone", phone)
             .addFormDataPart("androidEventId", androidEventId)
-            .addFormDataPart("recordingId", fileName)
-            .addFormDataPart("file", fileName, bytes.toRequestBody(mime.toMediaType()))
+            .addFormDataPart("file", file.name, audio)
             .build()
         val request = Request.Builder()
             .url(baseUrl.trimEnd('/') + "/android/recordings/upload")
@@ -87,11 +102,10 @@ class OrbitApi(private val baseUrl: String) {
             .post(body)
             .build()
         client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val message = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
-                error(message.ifBlank { "Recording upload failed" })
-            }
+            if (response.isSuccessful) return true
+            if (response.code in listOf(404, 413, 422)) return false
+            val message = runCatching { JSONObject(response.body?.string().orEmpty()).optString("message") }.getOrNull().orEmpty()
+            error(message.ifBlank { "Recording upload failed" })
         }
     }
 

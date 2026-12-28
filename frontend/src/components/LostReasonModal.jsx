@@ -5,6 +5,7 @@ export const BUCKET_PARK_STATUSES = ['disqualified', 'not_interested'];
 export default function LostReasonModal({
   leadName,
   statusLabel = 'this status',
+  stays = false,
   onCancel,
   onConfirm,
 }) {
@@ -28,7 +29,7 @@ export default function LostReasonModal({
         <h2 id="lost-reason-title">Reason required</h2>
         <p className="muted" style={{ margin: '8px 0 14px' }}>
           {leadName ? `${leadName} · ` : ''}
-          Why is this lead {statusLabel}? It will leave Lead Management and move to the bucket.
+          Why is this lead {statusLabel}? {stays ? 'Auto-assign is OFF, so it stays with the same staff member.' : 'It will leave Lead Management and move to the bucket.'}
         </p>
         <label className="field full"><span>Reason</span>
           <textarea
@@ -44,7 +45,7 @@ export default function LostReasonModal({
         <div className="actions" style={{ marginTop: 14 }}>
           <button className="btn secondary" type="button" onClick={onCancel} disabled={saving}>Back</button>
           <button className="btn" type="submit" disabled={saving || reason.trim().length < 3}>
-            {saving ? 'Saving…' : 'Move to bucket'}
+            {saving ? 'Saving…' : (stays ? 'Save status' : 'Move to bucket')}
           </button>
         </div>
       </form>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Phone } from 'lucide-react';
 import api, { downloadFile } from '../api/client';
+import { AutoAssignCell } from '../components/AutoAssign';
 import { DataTable, Field, FirmBadge, Modal, PriorityBadge, Page, StatusBadge, LEAD_STATUS_COLORS, day } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
 
@@ -390,6 +391,8 @@ export default function AllLeadsPage() {
             { key: 'leadRole', label: 'Client', render: (row) => roleLabel(leadRoles, row.leadRole) },
             { key: 'firm', label: 'Firm', render: (row) => <FirmBadge firm={row.firm} firms={leadFirms} /> },
             { key: 'assigned', label: 'Assigned', render: (row) => row.assignedTo?.name || 'Unassigned' },
+            { key: 'autoAssign', label: 'Auto-assign', render: (row) => <AutoAssignCell lead={row} onChanged={load} /> },
+            { key: 'createdBy', label: 'Added by', render: (row) => row.createdBy?.name || '—' },
             { key: 'source', label: 'Source', render: (row) => row.source || '—' },
             { key: 'phone', label: 'Phone', render: (row) => row.phoneDisplay || '—' },
             { key: 'assignedDay', label: 'Assigned day', render: (row) => day(row.assignmentDate) },

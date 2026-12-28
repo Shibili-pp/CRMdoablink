@@ -108,9 +108,14 @@ const leadPatch = leadBody.fork(['name', 'phone', 'source', 'firm', 'leadRole'],
   followUpDate: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow('', null),
   followUpTime: Joi.string().pattern(/^\d{2}:\d{2}$/).allow('', null),
   cancelReason: Joi.string().trim().min(3).max(500).allow('', null),
+  autoAssignOff: Joi.boolean(),
 });
 
+/** A lead made from a call: the number and the owner always come from the call itself. */
+const callLead = leadBody.fork(['phone', 'assignedTo', 'team', 'branch', 'status'], (field) => field.optional().strip());
+
 const pipelinePatch = Joi.object({
+  autoAssignOff: Joi.boolean(),
   status: Joi.string().max(60),
   lostReason: Joi.string().max(500).allow(''),
   consultancyName: Joi.string().max(160).allow(''),
@@ -210,6 +215,7 @@ module.exports = {
   }),
   transfer: Joi.object({ staffId: objectId.required() }),
   lead: leadBody,
+  callLead,
   leadPatch,
   pipelinePatch,
   note: Joi.object({ text: Joi.string().trim().min(1).max(4000).required() }),

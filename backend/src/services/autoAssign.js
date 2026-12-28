@@ -243,6 +243,7 @@ async function autoAssignSheetLeads(options = {}) {
   const leads = await Lead.find({
     deletedAt: null,
     assignedTo: null,
+    autoAssignOff: { $ne: true },
     fromSheet: true,
     leadRole: { $nin: [null, ''] },
   }).sort({ createdAt: 1 }).limit(300).lean();
@@ -340,6 +341,7 @@ async function autoAssignBulkLeads(options = {}) {
   const leads = await Lead.find({
     deletedAt: null,
     assignedTo: null,
+    autoAssignOff: { $ne: true },
     fromSheet: { $ne: true },
     status: { $nin: ['rnp', 'utc', 'disqualified', 'not_interested'] },
     leadRole: { $nin: [null, ''] },

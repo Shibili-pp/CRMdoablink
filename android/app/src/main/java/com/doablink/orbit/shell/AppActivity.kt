@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -35,15 +36,21 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.doablink.orbit.recordings.RecordingFolder
+import com.doablink.orbit.workers.OrbitSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+
+// Brands that stop closed apps unless Autostart is on.
+private val AUTOSTART_MAKERS = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "vivo", "oneplus", "tecno", "infinix", "itel", "huawei", "honor")
 
 class AppActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -55,6 +62,7 @@ class AppActivity : AppCompatActivity() {
     private var documentStart = false
     private var prompting = false
     private var askedThisStart = false
+    private var askedPhoneState = false
     private var registerAttempted = false
     private var lastSeen = ""
     private val chunks = HashMap<String, Array<String?>>()
@@ -90,6 +98,16 @@ class AppActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
         if (PhoneLink.prefs(this).getString("deviceToken", null).isNullOrBlank()) connect(access, contacts)
+    }
+
+    private val phoneState = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        prompting = false
+        prepareBackgroundSync()
+    }
+
+    private val recordingFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        prompting = false
+        if (uri != null) checkRecordingFolder(uri)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -156,6 +174,8 @@ class AppActivity : AppCompatActivity() {
         }
         watcher.removeCallbacks(watchTick)
         watcher.post(watchTick)
+        if (!PhoneLink.prefs(this).getString("deviceToken", null).isNullOrBlank()) OrbitSync.onOpen(this)
+        window.decorView.post { prepareBackgroundSync() }
     }
 
     override fun onPause() {
@@ -183,7 +203,7 @@ class AppActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString DoablinkOrbitApp/0.3.5"
+            userAgentString = "$userAgentString DoablinkOrbitApp/0.3.6"
         }
         webView.addJavascriptInterface(Bridge(), "OrbitNative")
         webView.webViewClient = Client()
@@ -305,6 +325,130 @@ class AppActivity : AppCompatActivity() {
         askPermissions()
     }
 
+    /** Asks, one step at a time, for what the phone needs to send calls while the app is closed. */
+    private fun prepareBackgroundSync() {
+        val prefs = PhoneLink.prefs(this)
+        if (prompting || isFinishing || prefs.getString("deviceToken", null).isNullOrBlank()) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return
+        if (!askedPhoneState && ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            askedPhoneState = true
+            prompting = true
+            phoneState.launch(Manifest.permission.READ_PHONE_STATE)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (RecordingFolder.chosen(this) == null && now - prefs.getLong("recordingAskedAt", 0L) > 86_400_000L) {
+            prefs.edit().putLong("recordingAskedAt", now).apply()
+            askRecordingFolder()
+            return
+        }
+        val battery = getSystemService(PowerManager::class.java)
+        if (!battery.isIgnoringBatteryOptimizations(packageName) && now - prefs.getLong("batteryAskedAt", 0L) > 86_400_000L) {
+            prefs.edit().putLong("batteryAskedAt", now).apply()
+            askStep(
+                "Send calls automatically",
+                "Allow DoablinkOrbit to run in the background. Your calls then reach the CRM after each call, without opening the app.",
+                "Allow",
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            )
+            return
+        }
+        val maker = Build.MANUFACTURER.lowercase()
+        if (AUTOSTART_MAKERS.any { maker.contains(it) } && !prefs.getBoolean("autostartShown", false)) {
+            prefs.edit().putBoolean("autostartShown", true).apply()
+            askStep(
+                "Turn on Autostart",
+                "This phone can stop apps in the background. Open settings and turn on Autostart (or Auto launch) for DoablinkOrbit, and set Battery to No restrictions.",
+                "Open settings",
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            )
+        }
+    }
+
+    private fun askRecordingFolder() {
+        prompting = true
+        AlertDialog.Builder(this)
+            .setTitle("Show where call recordings are saved")
+            .setMessage(
+                "Do this once:\n\n" +
+                    "1. Open your Phone app, then Settings > Call recording. Turn on auto record for all calls.\n\n" +
+                    "2. Make one short call, so the phone creates its recording folder.\n\n" +
+                    "3. Come back, tap Choose folder, open the folder with your call recordings and tap Use this folder.\n\n" +
+                    "After that, recordings of your calls go to the CRM by themselves. Other audio files are not sent. Tell the people you call that calls are recorded."
+            )
+            .setPositiveButton("Choose folder") { _, _ -> chooseRecordingFolder() }
+            .setNegativeButton("Not now") { _, _ ->
+                prompting = false
+                prepareBackgroundSync()
+            }
+            .setOnCancelListener { prompting = false }
+            .show()
+    }
+
+    private fun chooseRecordingFolder() {
+        prompting = true
+        try {
+            recordingFolder.launch(RecordingFolder.suggestion())
+        } catch (_: Exception) {
+            prompting = false
+            toast("This phone has no folder chooser")
+        }
+    }
+
+    /** Saves the folder and tells staff at once whether it looks like the right one. */
+    private fun checkRecordingFolder(uri: Uri) {
+        prompting = true
+        lifecycleScope.launch {
+            val count = try {
+                withContext(Dispatchers.IO) {
+                    RecordingFolder.save(this@AppActivity, uri)
+                    RecordingFolder.list(this@AppActivity, uri, 0L).size
+                }
+            } catch (_: Exception) {
+                prompting = false
+                toast("This folder could not be opened. Choose it again.")
+                return@launch
+            }
+            if (count > 0) OrbitSync.now(this@AppActivity)
+            if (isFinishing) return@launch
+            val dialog = AlertDialog.Builder(this@AppActivity)
+                .setTitle(if (count > 0) "Recording folder saved" else "No recordings in this folder")
+                .setMessage(
+                    if (count > 0) "Found $count audio files. New call recordings go to the CRM after each call."
+                    else "If you have already made a recorded call, this is not the right folder. Choose another one."
+                )
+                .setPositiveButton(if (count > 0) "OK" else "Keep this folder") { _, _ ->
+                    prompting = false
+                    prepareBackgroundSync()
+                }
+                .setOnCancelListener { prompting = false }
+            if (count == 0) dialog.setNegativeButton("Choose again") { _, _ -> chooseRecordingFolder() }
+            dialog.show()
+        }
+    }
+
+    private fun askStep(title: String, message: String, action: String, target: Intent) {
+        prompting = true
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(action) { _, _ ->
+                prompting = false
+                try {
+                    startActivity(target)
+                } catch (_: Exception) {
+                    toast("Open this phone's settings and allow DoablinkOrbit to run in the background")
+                }
+            }
+            .setNegativeButton("Not now") { _, _ ->
+                prompting = false
+                prepareBackgroundSync()
+            }
+            .setOnCancelListener { prompting = false }
+            .show()
+    }
+
     private fun jsString(raw: String?): String {
         if (raw.isNullOrBlank() || raw == "null") return ""
         return try {
@@ -315,7 +459,7 @@ class AppActivity : AppCompatActivity() {
     }
 
     private fun askPermissions() {
-        val requested = mutableListOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS)
+        val requested = mutableListOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS, Manifest.permission.READ_PHONE_STATE)
         if (Build.VERSION.SDK_INT >= 33) requested.add(Manifest.permission.POST_NOTIFICATIONS)
         permissions.launch(requested.toTypedArray())
     }
@@ -326,6 +470,7 @@ class AppActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) { PhoneLink.register(this@AppActivity, access, true, contacts) }
                 toast("Call history will sync to Calling Analytics")
+                window.decorView.postDelayed({ prepareBackgroundSync() }, 1_500)
             } catch (error: Exception) {
                 toast(error.message ?: "This phone could not connect call history")
                 // Tries again after a minute, so calls are not left with the previous employee.

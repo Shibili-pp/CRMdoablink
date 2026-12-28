@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Phone } from 'lucide-react';
 import api, { downloadFile } from '../api/client';
+import { AutoAssignCell } from '../components/AutoAssign';
 import SwapLeads from '../components/SwapLeads';
 import { DataTable, FirmBadge, PriorityBadge, Modal, Page, StatusBadge, LEAD_STATUS_COLORS, day } from '../components/ui';
 import { messageFrom, useApp } from '../context/AppContext';
@@ -234,6 +235,7 @@ export default function LeadsPage() {
     { key: 'phoneDisplay', label: 'Phone', ...mobile(false) },
     { key: 'source', label: 'Source', hide: true, ...mobile(false) },
     { key: 'status', label: 'Status', render: (row) => <StatusBadge status={row.status} label={statuses.find((item) => item.key === row.status)?.label} /> },
+    { key: 'autoAssign', label: 'Auto-assign', render: (row) => <AutoAssignCell lead={row} onChanged={load} /> },
     { key: 'assigned', label: 'Assigned', render: (row) => row.assignedTo?.name || 'Bucket', ...(untouched ? {} : { hide: true }), ...mobile(false) },
     { key: 'lastContacted', label: 'Last contacted', render: (row) => day(row.lastContactedAt), ...mobile(false) },
     { key: 'expectedRevenue', label: 'Expected', hide: true, ...mobile(false) },

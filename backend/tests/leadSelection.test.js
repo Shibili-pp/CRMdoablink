@@ -65,3 +65,23 @@ test('selects a whole list and deletes only what the user may see', async () => 
   expect(await AuditLog.findOne({ action: 'lead.delete' })).toMatchObject({ module: 'leads', username: 'admin' });
   expect((await as('admin', 'post', '/leads/bulk/delete', { leadIds: list.ids })).body.data.deleted).toBe(0);
 });
+
+test('selects the whole dial list of Calls Today', async () => {
+  const staff = await User.findOne({ username: 'staff' });
+  const branch = (await User.findOne({ username: 'admin' })).branch;
+  await Lead.insertMany(Array.from({ length: 130 }, (_, index) => ({
+    leadCode: `T-${index}`, name: `Today ${index}`, phone: '9', phoneNormalized: `91${8000000000 + index}`,
+    assignedTo: staff._id, assignmentDate: new Date(), branch, status: 'fresh',
+  })));
+  const path = `/calls/today-queue/ids?staff=${staff._id}`;
+  expect((await as('staff', 'get', path)).status).toBe(403);
+  const list = await as('admin', 'get', `/calls/today-queue?staff=${staff._id}&limit=50`);
+  const { ids, total } = (await as('admin', 'get', path)).body.data;
+  expect(total).toBe(120);
+  expect(list.body.meta.total).toBe(120);
+  expect(list.body.data.map((row) => String(row._id))).toEqual(ids.slice(0, 50));
+  // One lead belongs to the other branch, so this admin cannot delete it.
+  const allowed = await Lead.countDocuments({ _id: { $in: ids }, branch });
+  expect((await as('admin', 'post', '/leads/bulk/delete', { leadIds: ids })).body.data.deleted).toBe(allowed);
+  expect((await as('admin', 'get', path)).body.data.total).toBe(120 - allowed);
+});

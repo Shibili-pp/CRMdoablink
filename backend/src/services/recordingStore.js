@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const playbackTokens = new Map();
+// Long enough to listen to and jump around in a long call.
+const PLAY_SECONDS = 3600;
 
 function localRoot() {
   return path.resolve(process.env.RECORDING_DIR || path.join(process.cwd(), 'storage', 'recordings'));
@@ -31,11 +33,18 @@ function openLocal(storageKey) {
   return file;
 }
 
+function removeLocal(storageKey) {
+  const file = openLocal(storageKey);
+  if (file) fs.unlinkSync(file);
+}
+
 function localPlayback(storageKey, mimeType) {
   if (!openLocal(storageKey)) return unavailable('The recording file is no longer on the server.');
+  const now = Date.now();
+  playbackTokens.forEach((row, key) => { if (row.exp < now) playbackTokens.delete(key); });
   const token = crypto.randomBytes(24).toString('hex');
-  playbackTokens.set(token, { key: storageKey, mime: mimeType || 'audio/mpeg', exp: Date.now() + 300000 });
-  return { playable: true, url: `/api/v1/call-recordings/stream/${token}`, expiresIn: 300, reason: '' };
+  playbackTokens.set(token, { key: storageKey, mime: mimeType || 'audio/mpeg', exp: now + PLAY_SECONDS * 1000 });
+  return { playable: true, url: `/api/v1/call-recordings/stream/${token}`, expiresIn: PLAY_SECONDS, reason: '' };
 }
 
 function readStream(token) {
@@ -107,4 +116,4 @@ function publicStatus() {
   };
 }
 
-module.exports = { signPlayback, publicStatus, saveLocal, readStream };
+module.exports = { signPlayback, publicStatus, saveLocal, openLocal, removeLocal, readStream };

@@ -4,6 +4,8 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recha
 import api, { downloadFile } from '../api/client';
 import { Badge, DataTable, Field, Page, duration } from '../components/ui';
 import { WastedTimePanel, at, gapClass, gapColumns, withGaps } from '../components/WastedTime';
+import AddLeadFromCall from '../components/AddLeadFromCall';
+import CallAudio from '../components/CallAudio';
 import NumberHistory from '../components/NumberHistory';
 import { messageFrom, useApp } from '../context/AppContext';
 
@@ -46,7 +48,7 @@ function clock(value) {
   return new Date(value).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-const CALL_DETAIL_ROLES = new Set(['OWNER', 'SUPER_ADMIN', 'ADMIN', 'TEAM_LEADER']);
+const CALL_DETAIL_ROLES = new Set(['OWNER', 'SUPER_ADMIN', 'ADMIN', 'TEAM_LEADER', 'STAFF']);
 
 function rangeQuery(preset, from, to) {
   const params = new URLSearchParams();
@@ -75,21 +77,20 @@ export default function CallsPage() {
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [person, setPerson] = useState(null);
   const [recordings, setRecordings] = useState([]);
-  const [recordingQuery, setRecordingQuery] = useState('');
-  const [playback, setPlayback] = useState(null);
   const [contacts, setContacts] = useState([]);
   const [devices, setDevices] = useState([]);
   const [targets, setTargets] = useState([]);
   const [integrations, setIntegrations] = useState(null);
   const [note, setNote] = useState({});
   const [manual, setManual] = useState({ phone: '', contactName: '', callType: 'outgoing', status: 'connected', durationMinutes: 1, startedAt: new Date().toISOString().slice(0, 16), notes: '' });
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(user?.role === 'STAFF');
   const [detailCalls, setDetailCalls] = useState([]);
   const [detailMeta, setDetailMeta] = useState({ page: 1, pages: 1 });
   const [detailPage, setDetailPage] = useState(1);
   const [show, setShow] = useState('calls');
   const [reviews, setReviews] = useState(0);
   const [historyOf, setHistoryOf] = useState('');
+  const [addFor, setAddFor] = useState(null);
   const reviewed = () => setReviews((value) => value + 1);
   const canOpenCalls = CALL_DETAIL_ROLES.has(user?.role);
 
@@ -132,13 +133,13 @@ export default function CallsPage() {
 
   useEffect(() => {
     if (section === 'recordings') {
-      api.get(`/api/v1/call-recordings?limit=30&q=${encodeURIComponent(recordingQuery)}`).then((response) => setRecordings(response.data.data || [])).catch(() => setRecordings([]));
+      api.get(`/api/v1/call-recordings?limit=100`).then((response) => setRecordings(response.data.data || [])).catch(() => setRecordings([]));
     }
     if (section === 'contacts') api.get('/api/v1/contacts?limit=30').then((response) => setContacts(response.data.data || [])).catch(() => {});
     if (section === 'devices') api.get('/api/v1/android/devices').then((response) => setDevices(response.data.data || [])).catch(() => {});
     if (section === 'targets') api.get('/api/v1/targets?limit=100').then((response) => setTargets((response.data.data || []).filter((row) => CALL_TARGETS.has(row.type)))).catch(() => {});
     if (section === 'integrations') api.get('/api/v1/calling/integrations').then((response) => setIntegrations(response.data.data)).catch((error) => toast(messageFrom(error), 'error'));
-  }, [section, recordingQuery]);
+  }, [section]);
 
   const openEmployee = (id) => {
     setSection('person');
@@ -171,14 +172,6 @@ export default function CallsPage() {
     } catch (error) { toast(messageFrom(error), 'error'); }
   };
 
-  const play = async (id) => {
-    try {
-      const response = await api.get(`/api/v1/call-recordings/${id}/play`);
-      setPlayback(response.data.data);
-      if (!response.data.data.playable) toast(response.data.data.reason, 'error');
-    } catch (error) { toast(messageFrom(error), 'error'); }
-  };
-
   const createLead = async (id) => {
     try {
       const response = await api.post(`/api/v1/contacts/${id}/create-lead`);
@@ -192,6 +185,12 @@ export default function CallsPage() {
   const numberCell = (row) => (canOpenCalls && row.phoneDisplay ? (
     <button className="link-button" type="button" title="Show every call with this number" onClick={() => setHistoryOf(row._id)}>{row.phoneDisplay}</button>
   ) : row.phoneDisplay);
+  // Says where the number already is, or offers to add it to Lead Management.
+  const noLeadCell = (row) => {
+    if (row.otherLead) return row.otherLead.owner ? `Lead of ${row.otherLead.owner}` : 'Lead in the bucket';
+    if (!row.canAddLead || !can('leads.create')) return 'Not a lead';
+    return <button className="btn" type="button" onClick={() => setAddFor({ id: row._id, phoneDisplay: row.phoneDisplay, contactName: row.contactName?.trim() })}>Add to Lead Management</button>;
+  };
   const showFilter = (
     <label className="field"><span>Show</span>
       <select aria-label="Show calls or wasted time" value={show} onChange={(event) => setShow(event.target.value)}>
@@ -210,7 +209,8 @@ export default function CallsPage() {
         {(section === 'overview' || section === 'employees') && <button className="btn secondary" type="button" onClick={() => downloadFile(`/api/v1/calls/employees/export?${params().toString()}`, 'calling-employees.xlsx').then(() => toast('Excel downloaded')).catch((error) => toast(messageFrom(error), 'error'))}>Excel</button>}
       </>
     }>
-      {historyOf && <NumberHistory callId={historyOf} onClose={() => setHistoryOf('')} />}
+      {historyOf && <NumberHistory callId={historyOf} onClose={() => setHistoryOf('')} onAdded={reviewed} />}
+      {addFor && <AddLeadFromCall call={addFor} onClose={() => setAddFor(null)} onAdded={() => { setAddFor(null); reviewed(); }} />}
       <div className="toolbar" role="tablist" aria-label="Calling sections">
         <div className="segment segment-scroll">
           {SECTIONS.map(([key, label]) => (
@@ -296,13 +296,14 @@ export default function CallsPage() {
                 { key: 'phoneDisplay', label: 'Contact number', render: numberCell },
                 { key: 'callType', label: 'Direction', render: (row) => DIRECTIONS[row.callType] },
                 { key: 'durationSeconds', label: 'Duration', render: (row) => duration(row.durationSeconds) },
+                { key: 'audio', label: 'Recording', render: (row) => (row.audioId ? <CallAudio id={row.audioId} label={`recording of ${row.phoneDisplay}`} /> : '—') },
                 { key: 'employee', label: 'Staff', render: (row) => row.staff?.name || '—' },
-                { key: 'assignedLead', label: 'Lead assigned to this staff', render: (row) => row.assignedLead ? (
+                { key: 'assignedLead', label: user?.role === 'STAFF' ? 'My lead' : 'Lead assigned to this staff', render: (row) => row.assignedLead ? (
                   <span className="actions">
                     <span>{row.assignedLead.leadCode} {row.assignedLead.name}</span>
                     <button className="btn secondary" type="button" onClick={() => navigate(`/leads/${row.assignedLead.id}`)}>View</button>
                   </span>
-                ) : 'Not in this employee’s leads' },
+                ) : noLeadCell(row) },
               ], 'assignedLead', reviewed)} />}
             </article>
           )}
@@ -345,10 +346,14 @@ export default function CallsPage() {
             { key: 'contactName', label: 'Contact', render: (row) => row.contactName || row.lead?.name || '—' },
             { key: 'phoneDisplay', label: 'Phone', render: numberCell },
             { key: 'employee', label: 'Employee', render: (row) => row.staff?.name || '—' },
-            { key: 'lead', label: 'Lead', render: (row) => row.lead ? <button className="btn ghost" type="button" onClick={() => navigate(`/leads/${row.lead._id}`)}>{row.lead.leadCode}</button> : row.matchStatus },
+            { key: 'lead', label: 'Lead', render: (row) => {
+              const lead = row.assignedLead || (user?.role !== 'STAFF' && row.lead);
+              return lead ? <button className="btn ghost" type="button" onClick={() => navigate(`/leads/${lead.id || lead._id}`)}>{lead.leadCode}</button> : noLeadCell(row);
+            } },
             { key: 'callType', label: 'Direction', render: (row) => DIRECTIONS[row.callType] },
             { key: 'status', label: 'Status', render: (row) => <Badge>{row.status}</Badge> },
             { key: 'durationSeconds', label: 'Duration', render: (row) => duration(row.durationSeconds) },
+            { key: 'audio', label: 'Recording', render: (row) => (row.audioId ? <CallAudio id={row.audioId} label={`recording of ${row.phoneDisplay}`} /> : '—') },
             { key: 'source', label: 'Source', render: (row) => <Badge tone={row.dataSource === 'android_sync' ? 'success' : 'warning'}>{row.dataSource}</Badge> },
             { key: 'note', label: 'Note', render: (row) => can('calls.manual') ? (
               <span className="actions">
@@ -364,23 +369,15 @@ export default function CallsPage() {
 
       {section === 'recordings' && (
         <div>
-          <p className="muted">Playback works only when a recording file was uploaded to private storage. A recording reference alone cannot be played.</p>
-          <div className="filters">
-            <input aria-label="Search recordings" placeholder="Recording ID" value={recordingQuery} onChange={(event) => setRecordingQuery(event.target.value)} />
-          </div>
-          {recordings.map((row) => (
-            <article key={row._id} className="card" style={{ marginBottom: 8 }}>
-              <strong>{row.recordingId}</strong>
-              <p className="muted">{row.staff?.name || 'Employee'} · {row.lead?.leadCode || 'No lead'} · {row.provider} · {row.status}</p>
-              <button className="btn secondary" type="button" onClick={() => play(row._id)}>Play</button>
-            </article>
-          ))}
-          {!recordings.length && <p>No recording references in your view.</p>}
-          {playback && (
-            <article className="card">
-              {playback.playable ? <audio controls src={playback.url} /> : <p>{playback.reason}</p>}
-            </article>
-          )}
+          <p className="muted">These are recordings made by the staff phones. They are deleted after 50 days.</p>
+          <DataTable rows={recordings} empty="No recordings in your view" columns={[
+            { key: 'when', label: 'Call time', render: (row) => clock(row.callLog?.startedAt || row.createdAt) },
+            { key: 'contactName', label: 'Contact', render: (row) => row.callLog?.contactName || row.lead?.name || '—' },
+            { key: 'phoneDisplay', label: 'Phone', render: (row) => row.phoneDisplay || '—' },
+            { key: 'staff', label: 'Staff', render: (row) => row.staff?.name || '—' },
+            { key: 'duration', label: 'Duration', render: (row) => (row.durationSeconds ? duration(row.durationSeconds) : '—') },
+            { key: 'audio', label: 'Recording', render: (row) => <CallAudio id={row._id} label={`recording of ${row.phoneDisplay || 'this call'}`} /> },
+          ]} />
         </div>
       )}
 

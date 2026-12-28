@@ -141,6 +141,12 @@ const leadSchema = new Schema({
   callQueueTier: { type: Number, enum: [1, 2, 3], default: 3, index: true },
   /** Set when Fresh/Not Contacted stayed untouched for 3 working days and returned to bucket. */
   untouchedParkedAt: { type: Date, default: null, index: true },
+  /** OFF keeps the lead where it is: the auto-assign rules never move it. */
+  autoAssignOff: { type: Boolean, default: false, index: true },
+  /** An admin made this choice, so staff cannot change it. */
+  autoAssignLocked: { type: Boolean, default: false },
+  autoAssignSetBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  autoAssignSetAt: { type: Date, default: null },
   deletedAt: { type: Date, default: null, index: true },
 }, { timestamps: true });
 leadSchema.index({ deletedAt: 1, assignedTo: 1, status: 1 });

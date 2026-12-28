@@ -107,6 +107,7 @@ object PhoneLink {
             .putBoolean("contactsSync", contacts)
             .putBoolean("callLogGranted", callLog)
             .putString("linkedSub", subject(access))
+            .remove("lastContactSync")
             .apply()
         OrbitSync.schedule(context)
         OrbitSync.now(context)
@@ -124,7 +125,7 @@ object PhoneLink {
             Intent(context, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val note = prefs(context).getString("lastSyncMessage", "Call history syncs about every 15 minutes")
+        val note = prefs(context).getString("lastSyncMessage", "Calls are sent after they end")
         val notification = NotificationCompat.Builder(context, "orbit-sync")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Call history sync")
