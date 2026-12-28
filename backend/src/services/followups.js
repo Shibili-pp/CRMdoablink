@@ -144,6 +144,15 @@ async function create(user, body, meta) {
   return { data: followUp, message: 'Follow-up created', status: 201 };
 }
 
+const LATE_AFTER_MS = 30 * 60000;
+
+// Moving an overdue follow-up must not hide that it was late.
+function keepLateDue(followUp, nextDue) {
+  const due = followUp.dueAt ? new Date(followUp.dueAt) : null;
+  if (!due || due.getTime() === nextDue.getTime() || Date.now() - due.getTime() <= LATE_AFTER_MS) return;
+  followUp.lateDues.push({ staff: followUp.assignedTo, dueAt: due });
+}
+
 async function update(user, id, body, meta) {
   const followUp = await FollowUp.findOne({ _id: id, ...scopeFor(user) });
   if (!followUp) throw new AppError('Follow-up not found', 404);
@@ -164,6 +173,7 @@ async function update(user, id, body, meta) {
     if (changed && /demo/i.test(`${title} ${description}`)) {
       demoReschedule = { previousDue, nextDue };
     }
+    keepLateDue(followUp, nextDue);
     followUp.dueAt = nextDue;
   }
   if (body.assignedTo && hasPermission(user, 'leads.assign')) followUp.assignedTo = body.assignedTo;
@@ -300,6 +310,7 @@ async function remindLater(user, id, body, meta) {
   const dueAt = await dueFrom(body);
   if (dueAt <= new Date()) throw new AppError('Choose a later date and time', 422);
   const previousDue = followUp.dueAt;
+  keepLateDue(followUp, dueAt);
   followUp.dueAt = dueAt;
   followUp.remindAt = dueAt;
   followUp.status = 'pending';

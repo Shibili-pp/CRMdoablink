@@ -445,6 +445,23 @@ tr.lead-admin-manual td, tr.lead-admin-manual.clickable:hover td { background: #
 .hour-report { white-space: pre-wrap; background: #f4f7fb; border-radius: 12px; padding: 12px; font-size: 13px; margin: 10px 0; }
 .hour-checks { margin: 8px 0 12px; }
 .hour-short { color: #b45309; font-weight: 650; }
+.best-card { display: flex; align-items: center; gap: 14px; background: #fff7ed; color: #b45309; margin-bottom: 14px; }
+.best-card > div { flex: 1; min-width: 0; }
+.best-card h3 { margin: 2px 0 0; color: var(--navy); }
+.best-card strong { font-size: 1.2rem; white-space: nowrap; }
+.point-cell { display: inline-flex; flex-direction: column; }
+.link-button { padding: 0; border: 0; background: none; color: var(--navy); font: inherit; font-weight: 650; text-decoration: underline; cursor: pointer; }
+.own-row td { background: #eef6ff; }
+.modal:has(.point-cell) { width: min(1040px, 100%); }
+.number-leads { display: flex; flex-direction: column; gap: 8px; }
+.number-leads .list-row { flex-wrap: wrap; gap: 10px; }
+.modal:has(.number-leads) { width: min(900px, 100%); }
+.gap-row td { background: #fff7ed; }
+.gap-text { color: #b45309; }
+.gap-ok td { background: #dcfce7; }
+.gap-ok .gap-text { color: #15803d; }
+.gap-review { display: flex; flex-direction: column; gap: 6px; }
+.wasted-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; max-height: 46vh; overflow: auto; }
 .hour-staff { margin-top: 14px; }
 .hour-staff h3 { margin: 0 0 8px; color: #002546; font-size: 16px; }
 .alert-lock h2 { margin: 0 0 6px; }

@@ -3,7 +3,7 @@ const {
 } = require('../models');
 const { recordAudit } = require('./audit');
 const {
-  LEAD_ROLES, LEAD_FIRMS, LEAD_SOURCES, ORIGINAL_LEAD_SOURCES, LEAD_STATUSES, PIPELINE_STAGES, ALERT_RULES, LEADERBOARD_WEIGHTS, COMPANY, BDA_WORKING_TARGET,
+  LEAD_ROLES, LEAD_FIRMS, LEAD_SOURCES, ORIGINAL_LEAD_SOURCES, LEAD_STATUSES, PIPELINE_STAGES, ALERT_RULES, COMPANY, BDA_WORKING_TARGET,
 } = require('../config/constants');
 const { ALL_PERMISSIONS, ROLE_PERMISSIONS } = require('../config/permissions');
 const { AppError } = require('../utils/http');
@@ -145,11 +145,6 @@ async function removeLeadSource(user, name, meta) {
   return { data: next, message: 'Source removed' };
 }
 
-async function getWeights() {
-  const doc = await SystemSetting.findOne({ key: 'leaderboardWeights' }).lean();
-  return { ...LEADERBOARD_WEIGHTS, ...(doc?.value || {}) };
-}
-
 async function roleTemplate(role) {
   const doc = await SystemSetting.findOne({ key: 'rolePermissions' }).lean();
   const stored = doc?.value?.[role];
@@ -168,10 +163,9 @@ async function permissionsFor(user) {
 }
 
 async function listSettings() {
-  const [general, sources, weights, roles, statuses, stages, rules] = await Promise.all([
+  const [general, sources, roles, statuses, stages, rules] = await Promise.all([
     getGeneral(),
     getLeadSources(),
-    getWeights(),
     SystemSetting.findOne({ key: 'rolePermissions' }).lean(),
     CustomLeadStatus.find().sort({ sortOrder: 1 }).lean(),
     PipelineStage.find().sort({ sortOrder: 1 }).lean(),
@@ -181,7 +175,6 @@ async function listSettings() {
     data: {
       general,
       leadSources: sources,
-      leaderboardWeights: weights,
       rolePermissions: roles?.value || ROLE_PERMISSIONS,
       statuses,
       stages,
@@ -192,7 +185,7 @@ async function listSettings() {
 }
 
 async function updateSetting(user, key, value, meta) {
-  const allowed = ['general', 'leadSources', 'leaderboardWeights'];
+  const allowed = ['general', 'leadSources'];
   if (!allowed.includes(key)) throw new AppError('Unknown setting', 404);
   if (key === 'general') {
     const current = await getGeneral();
@@ -209,14 +202,6 @@ async function updateSetting(user, key, value, meta) {
       throw new AppError('Lead sources must be a list of names', 422);
     }
     value = [...new Set(value.map((item) => item.trim()))];
-  }
-  if (key === 'leaderboardWeights') {
-    const next = { ...LEADERBOARD_WEIGHTS };
-    Object.keys(next).forEach((name) => {
-      const numeric = Number(value?.[name]);
-      if (Number.isFinite(numeric) && numeric >= 0) next[name] = numeric;
-    });
-    value = next;
   }
   const previous = await SystemSetting.findOne({ key }).lean();
   await SystemSetting.findOneAndUpdate({ key }, { key, value, updatedBy: user._id }, { upsert: true, new: true });
@@ -311,9 +296,6 @@ async function ensureReferenceData() {
       storedSources.markModified('value');
       await storedSources.save();
     }
-  }
-  if (!await SystemSetting.findOne({ key: 'leaderboardWeights' })) {
-    await SystemSetting.create({ key: 'leaderboardWeights', value: LEADERBOARD_WEIGHTS });
   }
   if (!await SystemSetting.findOne({ key: 'rolePermissions' })) {
     await SystemSetting.create({ key: 'rolePermissions', value: ROLE_PERMISSIONS });
@@ -495,7 +477,6 @@ module.exports = {
   assertLeadSource,
   addLeadSource,
   removeLeadSource,
-  getWeights,
   roleTemplate,
   permissionsFor,
   listSettings,

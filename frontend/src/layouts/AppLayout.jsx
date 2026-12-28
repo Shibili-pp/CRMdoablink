@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
-  Bell, Building2, CalendarClock, Clock3, FileBarChart, Inbox, Kanban, KeyRound, LayoutDashboard,
+  Bell, Building2, CalendarClock, ClipboardCheck, Clock3, FileBarChart, Inbox, Kanban, KeyRound, LayoutDashboard,
   Link2, ListChecks, LogOut, Menu, Pause, Phone, PhoneCall, Power, ScrollText, Search, Settings, Shuffle, Target, Trophy, UserRound, Users, X,
 } from 'lucide-react';
 import api, { getToken } from '../api/client';
@@ -11,6 +11,7 @@ import HourlyLock from '../components/HourlyLock';
 import OverduePopup from '../components/OverduePopup';
 import WorkingTodayPrompt from '../components/WorkingTodayPrompt';
 import MorningSharePrompt from '../components/MorningSharePrompt';
+import WastedTimePrompt from '../components/WastedTimePrompt';
 import { NAV } from '../constants/nav';
 import { messageFrom, useApp } from '../context/AppContext';
 
@@ -27,6 +28,7 @@ const ICONS = {
   calls: Phone,
   callsToday: PhoneCall,
   hourly: Clock3,
+  requests: ClipboardCheck,
   staff: UserRound,
   users: KeyRound,
   targets: Target,
@@ -49,7 +51,7 @@ function openNotification(row, navigate) {
     navigate(`/leads/${row.recordId}`);
     return;
   }
-  navigate('/notifications');
+  navigate(row?.module === 'requests' ? '/requests' : '/notifications');
 }
 
 export default function AppLayout() {
@@ -343,6 +345,7 @@ export default function AppLayout() {
           <Outlet />
         </div>
         <OverduePopup />
+        <WastedTimePrompt />
         <HourlyLock />
         <WorkingTodayPrompt />
         <MorningSharePrompt />

@@ -1,7 +1,7 @@
 const ExcelJS = require('exceljs');
 const mongoose = require('mongoose');
 const {
-  AndroidDevice, CallLog, CallRecording, DialRequest, SyncedContact, SyncBatch, Lead, User, FollowUp,
+  AndroidDevice, CallLog, CallRecording, CustomLeadStatus, DialRequest, SyncedContact, SyncBatch, Lead, User, FollowUp,
 } = require('../models');
 const { AppError, paging, metaFor, escapeRegex, sortFrom } = require('../utils/http');
 const { normalizePhone, isValidPhone, formatPhone } = require('../utils/phone');
@@ -12,15 +12,17 @@ const { addActivity } = require('./activity');
 const { notifyMany } = require('./notify');
 const { getGeneral } = require('./settings');
 const { viewRange } = require('../utils/time');
-const { recordScope, combine, isElevated, hasPermission } = require('./access');
+const { recordScope, leadScope, combine, isElevated, hasPermission } = require('./access');
 const { nextLeadCode } = require('./leads');
 const recordingStore = require('./recordingStore');
+const wasted = require('./wasted');
 const { COMPANY } = require('../config/constants');
 
 function presentCall(call) {
   return {
     ...call,
     id: call.id || call._id,
+    endedAt: call.startedAt ? new Date(new Date(call.startedAt).getTime() + (call.durationSeconds || 0) * 1000) : null,
     phoneDisplay: formatPhone(call.phoneNormalized),
     verified: call.dataSource === 'android_sync',
   };
@@ -50,9 +52,9 @@ async function attachAssignedLeads(rows) {
 async function registerDevice(user, body, meta) {
   if (!body.consentAccepted) throw new AppError('Device registration requires explicit consent', 422);
   const existing = await AndroidDevice.findOne({ deviceIdentifier: body.deviceIdentifier });
-  if (existing && String(existing.staff) !== String(user._id) && existing.status === 'active') {
-    throw new AppError('This device is already registered to another staff member', 409);
-  }
+  // Phones are shared and replaced, so a phone always follows whoever signed in last.
+  // The new token replaces the old one, which stops syncing for the previous employee.
+  const previousStaff = existing && String(existing.staff) !== String(user._id) ? existing.staff : null;
   const token = `dev_${randomToken(32)}`;
   const payload = {
     staff: user._id,
@@ -75,11 +77,19 @@ async function registerDevice(user, body, meta) {
     consentAcceptedAt: new Date(),
     revokedAt: null,
   };
+  if (previousStaff) payload.syncFrom = new Date();
   const device = existing
     ? await AndroidDevice.findByIdAndUpdate(existing.id, payload, { new: true })
     : await AndroidDevice.create(payload);
+  if (previousStaff) {
+    await DialRequest.updateMany(
+      { staff: previousStaff, device: device._id, status: 'dialing' },
+      { status: 'cancelled', completedAt: new Date(), failureReason: 'The phone was connected to another employee' }
+    );
+  }
   await recordAudit({
-    user: user._id, username: user.username, action: 'device.register', module: 'android', recordId: device.id,
+    user: user._id, username: user.username, action: previousStaff ? 'device.transfer' : 'device.register', module: 'android', recordId: device.id,
+    ...(previousStaff ? { oldValues: { staff: String(previousStaff) } } : {}),
     newValues: { deviceIdentifier: device.deviceIdentifier, deviceName: device.deviceName }, ...meta,
   });
   return {
@@ -147,6 +157,10 @@ async function recordCall({ staff, device, payload, dataSource, actor }) {
   }
   const startedAt = new Date(payload.startedAt);
   if (Number.isNaN(startedAt.getTime())) return { ok: false, message: 'Invalid call time' };
+  // Reinstalling the app can give the same phone a new device id, and it then sends its recent calls again.
+  if (dataSource === 'android_sync' && await CallLog.exists({
+    phoneNormalized, startedAt, callType: payload.callType, dataSource, device: { $ne: device?._id },
+  })) return { ok: true, duplicate: true, matchStatus: 'unmatched' };
   let leadId = null;
   let matchStatus = 'unmatched';
   let candidateLeadIds = [];
@@ -302,8 +316,13 @@ async function syncCalls(device, staff, body) {
   let matched = 0;
   let unmatched = 0;
   let ambiguous = 0;
+  let skipped = 0;
   const failures = [];
   for (const event of events) {
+    if (device.syncFrom && new Date(event.startedAt) < device.syncFrom) {
+      skipped += 1;
+      continue;
+    }
     const result = await recordCall({
       staff,
       device,
@@ -327,7 +346,7 @@ async function syncCalls(device, staff, body) {
   await device.save();
   await SyncBatch.create({
     device: device._id, staff: staff._id, kind: 'calls', received: events.length, inserted, duplicates, failed,
-    details: { matched, unmatched, ambiguous },
+    details: { matched, unmatched, ambiguous, skipped },
   });
   if (ambiguous) {
     const reviewers = await User.find({
@@ -346,7 +365,7 @@ async function syncCalls(device, staff, body) {
     });
   }
   return {
-    data: { received: events.length, inserted, duplicates, failed, matched, unmatched, ambiguous, failures },
+    data: { received: events.length, inserted, duplicates, failed, matched, unmatched, ambiguous, skipped, failures },
     message: 'Call sync processed',
   };
 }
@@ -650,7 +669,58 @@ async function listCalls(user, query) {
       .lean(),
     CallLog.countDocuments(filter),
   ]);
-  return { data: await attachAssignedLeads(rows), meta: metaFor(page, limit, total) };
+  return { data: await wasted.attachToCalls(await attachAssignedLeads(rows)), meta: metaFor(page, limit, total) };
+}
+
+// A call was attended when somebody actually picked up.
+const ATTENDED = { callType: { $ne: 'missed' }, $or: [{ status: 'connected' }, { durationSeconds: { $gt: 0 } }] };
+
+/** Every call with the same number as `callId`, on all dates, within what the user may see. */
+async function numberHistory(user, callId, query) {
+  const scope = recordScope(user, { staff: 'staff' });
+  const call = await CallLog.findOne(combine({ _id: callId }, scope)).select('phoneNormalized').lean();
+  if (!call?.phoneNormalized) throw new AppError('Call not found', 404);
+  const phone = call.phoneNormalized;
+  const filter = combine({ phoneNormalized: phone }, scope);
+  const { page, limit, skip } = paging(query);
+  const samePhone = { deletedAt: null, $or: [{ phoneNormalized: phone }, { alternatePhoneNormalized: phone }] };
+  const [rows, total, outgoing, attended, answered, talk, named, leads, allLeads] = await Promise.all([
+    CallLog.find(filter).sort({ startedAt: -1 }).skip(skip).limit(limit).populate('staff', 'name').lean(),
+    CallLog.countDocuments(filter),
+    CallLog.countDocuments(combine(filter, { callType: 'outgoing' })),
+    CallLog.countDocuments(combine(filter, ATTENDED)),
+    CallLog.countDocuments({ $and: [filter, ATTENDED, { callType: 'outgoing' }] }),
+    CallLog.aggregate([{ $match: filter }, { $group: { _id: null, seconds: { $sum: '$durationSeconds' } } }]),
+    CallLog.findOne(combine(filter, { contactName: { $nin: ['', null] } })).sort({ startedAt: -1 }).select('contactName').lean(),
+    Lead.find(combine(samePhone, leadScope(user))).select('leadCode name status assignedTo').populate('assignedTo', 'name').limit(10).lean(),
+    Lead.countDocuments(samePhone),
+  ]);
+  const statuses = await CustomLeadStatus.find({ key: { $in: leads.map((lead) => lead.status) } }).select('key label').lean();
+  const isAttended = (row) => row.callType !== 'missed' && (row.status === 'connected' || row.durationSeconds > 0);
+  return {
+    data: {
+      phoneDisplay: formatPhone(phone),
+      contactName: named?.contactName || '',
+      summary: {
+        total,
+        outgoing,
+        incoming: total - outgoing,
+        notAnswered: outgoing - answered,
+        notAttended: (total - outgoing) - (attended - answered),
+        talkSeconds: talk[0]?.seconds || 0,
+      },
+      leads: leads.map((lead) => ({
+        id: String(lead._id), leadCode: lead.leadCode, name: lead.name, status: lead.status,
+        statusLabel: statuses.find((row) => row.key === lead.status)?.label || '', assignedTo: lead.assignedTo?.name || '',
+      })),
+      hiddenLead: !leads.length && allLeads > 0,
+      rows: rows.map((row) => ({
+        id: String(row._id), startedAt: row.startedAt, callType: row.callType, attended: isAttended(row),
+        durationSeconds: row.durationSeconds || 0, staffName: row.staff?.name || '—', notes: row.notes || '',
+      })),
+    },
+    meta: metaFor(page, limit, total),
+  };
 }
 
 async function summarizeCalls(match) {
@@ -1027,6 +1097,7 @@ module.exports = {
   finishDial,
   createManual,
   listCalls,
+  numberHistory,
   analytics,
   summarizeCalls,
   listContacts,

@@ -2,7 +2,6 @@ const { normalizePhone, isValidPhone, formatPhone } = require('../src/utils/phon
 const { wallTimeToUtc, zonedParts, periodRange } = require('../src/utils/time');
 const { summarizeMoney, weightedValue } = require('../src/utils/revenue');
 const { classifyLeadMatch, callUniqueKey } = require('../src/utils/matching');
-const { leaderboardScore } = require('../src/utils/score');
 
 describe('phone numbers', () => {
   test('normalizes Indian mobiles and rejects short numbers', () => {
@@ -61,14 +60,5 @@ describe('call matching', () => {
   test('builds a stable unique key for a device event', () => {
     const key = callUniqueKey({ deviceId: 'dev1', androidEventId: 'evt-1', phoneNormalized: '9199', startedAt: new Date(), callType: 'outgoing', durationSeconds: 10 });
     expect(key).toBe('dev1:evt-1');
-  });
-});
-
-describe('leaderboard score', () => {
-  test('does not rank on raw call volume alone', () => {
-    const weights = { callingPerformance: 100, revenueCollected: 0, successfulSales: 0, leadConversion: 0, positiveLeads: 0, demoCompletion: 0, followUpCompletion: 0, targetAchievement: 0 };
-    const noisy = leaderboardScore({ totalCalls: 500, connectedCalls: 0, talkTimeSeconds: 0 }, weights);
-    const useful = leaderboardScore({ totalCalls: 10, connectedCalls: 8, talkTimeSeconds: 600 }, weights);
-    expect(useful).toBeGreaterThan(noisy);
   });
 });

@@ -257,14 +257,14 @@ export default function DashboardPage() {
         <article className="card panel-card">
           <h3 className="panel-title">Top performers</h3>
           <div className="list-rows">
-            {(data.tables.topPerformers || []).map((row) => (
+            {(data.tables.topPerformers || []).filter((row) => row.points > 0).map((row) => (
               <div key={row.staffId} className="list-row">
                 <span>#{row.rank} {row.name}</span>
-                <strong>{row.score}</strong>
+                <strong>{row.points} points</strong>
               </div>
             ))}
           </div>
-          {!data.tables.topPerformers?.length && <p className="muted">Rankings appear when staff have activity in this period.</p>}
+          {!data.tables.topPerformers?.some((row) => row.points > 0) && <p className="muted">Rankings appear when staff have activity in this period.</p>}
         </article>
       </div>
     </Page>

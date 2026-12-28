@@ -11,6 +11,7 @@ export const NAV = [
   { to: '/calls-today', label: 'Calls today', icon: 'callsToday', permission: 'calls.view' },
   { to: '/calls', label: 'Calling Analytics', icon: 'calls', permission: 'calls.view' },
   { to: '/hourly-reports', label: 'Hourly Reports', icon: 'hourly', permission: 'hourly.view' },
+  { to: '/requests', label: 'Requests', icon: 'requests', permission: 'staff.manage' },
   { to: '/staff', label: 'Staff Management', icon: 'staff', permission: 'staff.view' },
   { to: '/users', label: 'User Management', icon: 'users', roles: ['OWNER'] },
   { to: '/targets', label: 'Targets & Revenue', icon: 'targets', any: ['targets.view', 'revenue.view'] },

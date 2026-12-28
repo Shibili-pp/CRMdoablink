@@ -256,7 +256,10 @@ const followUpSchema = new Schema({
   remindAt: Date,
   isDemo: { type: Boolean, default: false, index: true },
   popupDismissedAt: Date,
+  // Due times that had already passed when the date was moved.
+  lateDues: [{ _id: false, staff: { type: Schema.Types.ObjectId, ref: 'User' }, dueAt: Date }],
 }, { timestamps: true });
+followUpSchema.index({ 'lateDues.dueAt': 1 }, { sparse: true });
 followUpSchema.index({ assignedTo: 1, status: 1, dueAt: 1 });
 followUpSchema.index({ assignedTo: 1, isDemo: 1, status: 1, dueAt: 1 });
 
@@ -346,6 +349,8 @@ const androidDeviceSchema = new Schema({
   contactsSyncEnabled: { type: Boolean, default: false },
   callLogSyncEnabled: { type: Boolean, default: false },
   consentAcceptedAt: Date,
+  // Set when the phone moves to another employee. Older calls belong to the previous one.
+  syncFrom: Date,
   revokedAt: Date,
   revokedBy: { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
@@ -375,6 +380,24 @@ const syncBatchSchema = new Schema({
   duplicates: Number,
   failed: Number,
   details: Schema.Types.Mixed,
+}, { timestamps: true });
+
+const wastedReasonSchema = new Schema({
+  staff: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  team: { type: Schema.Types.ObjectId, ref: 'Team', index: true },
+  branch: { type: Schema.Types.ObjectId, ref: 'Branch', index: true },
+  // The call that the idle time followed.
+  call: { type: Schema.Types.ObjectId, ref: 'CallLog', required: true, unique: true },
+  dateKey: { type: String, required: true, index: true },
+  from: { type: Date, required: true },
+  to: { type: Date, required: true },
+  seconds: { type: Number, required: true },
+  // Empty when an admin decided before the employee answered.
+  reason: { type: String, default: '' },
+  adminNote: { type: String, default: '' },
+  status: { type: String, enum: ['pending', 'reasonable', 'not_reasonable'], default: 'pending', index: true },
+  reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  reviewedAt: Date,
 }, { timestamps: true });
 
 const hourlyReportSchema = new Schema({
@@ -602,6 +625,7 @@ module.exports = {
   AndroidDevice: model('AndroidDevice', androidDeviceSchema),
   SyncedContact: model('SyncedContact', syncedContactSchema),
   SyncBatch: model('SyncBatch', syncBatchSchema),
+  WastedReason: model('WastedReason', wastedReasonSchema),
   HourlyReport: model('HourlyReport', hourlyReportSchema),
   HourlyManual: model('HourlyManual', hourlyManualSchema),
   HourlyCheckIn: model('HourlyCheckIn', hourlyCheckInSchema),

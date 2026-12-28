@@ -183,7 +183,7 @@ class AppActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString DoablinkOrbitApp/0.3.4"
+            userAgentString = "$userAgentString DoablinkOrbitApp/0.3.5"
         }
         webView.addJavascriptInterface(Bridge(), "OrbitNative")
         webView.webViewClient = Client()
@@ -264,8 +264,11 @@ class AppActivity : AppCompatActivity() {
             return
         }
         if (hasDevice && linked != null && sub != null && linked != sub) {
-            if (clean != lastSeen && !prompting) offerSwitch(clean)
-            lastSeen = clean
+            // The phone follows whoever is signed in, so calls are never credited to the previous employee.
+            if (clean != lastSeen && !prompting) {
+                lastSeen = clean
+                connect(clean, ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
+            }
             return
         }
         lastSeen = clean
@@ -311,20 +314,6 @@ class AppActivity : AppCompatActivity() {
         }
     }
 
-    private fun offerSwitch(access: String) {
-        prompting = true
-        AlertDialog.Builder(this)
-            .setTitle("Connect this login")
-            .setMessage("This phone is still syncing call history for the previous employee. Connect it to the account you just opened?")
-            .setPositiveButton("Connect") { _, _ ->
-                prompting = false
-                connect(access, PhoneLink.prefs(this).getBoolean("contactsSync", false))
-            }
-            .setNegativeButton("Keep the previous phone") { _, _ -> prompting = false }
-            .setOnCancelListener { prompting = false }
-            .show()
-    }
-
     private fun askPermissions() {
         val requested = mutableListOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS)
         if (Build.VERSION.SDK_INT >= 33) requested.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -339,6 +328,11 @@ class AppActivity : AppCompatActivity() {
                 toast("Call history will sync to Calling Analytics")
             } catch (error: Exception) {
                 toast(error.message ?: "This phone could not connect call history")
+                // Tries again after a minute, so calls are not left with the previous employee.
+                watcher.postDelayed({
+                    registerAttempted = false
+                    lastSeen = ""
+                }, 60_000)
             } finally {
                 prompting = false
             }

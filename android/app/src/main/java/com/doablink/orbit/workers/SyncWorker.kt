@@ -13,6 +13,10 @@ import com.doablink.orbit.dial.DialAlerts
 import com.doablink.orbit.recordings.RecordingFolder
 import org.json.JSONArray
 
+// A call is listed by its start time but appears only after it ends. Reading some hours again
+// catches a call that was still going during the last sync. The server ignores repeats.
+private const val CALL_OVERLAP_MS = 6L * 3_600_000L
+
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val prefs = applicationContext.getSharedPreferences("orbit", Context.MODE_PRIVATE)
@@ -24,7 +28,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             var events = JSONArray()
             if (ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
                 val since = prefs.getLong("lastCallSync", System.currentTimeMillis() - 7L * 86_400_000L)
-                events = usable(CallLogReader.readSince(applicationContext, since))
+                events = usable(CallLogReader.readSince(applicationContext, since - CALL_OVERLAP_MS))
                 calls = events.length()
                 api.syncCalls(deviceToken, events)
                 if (calls > 0) prefs.edit().putLong("lastCallSync", System.currentTimeMillis()).apply()

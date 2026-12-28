@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../api/client';
 import { Field, Page } from '../components/ui';
+import PointsSetting from '../components/PointsSetting';
 import { messageFrom, useApp } from '../context/AppContext';
 
 function statusKey(label) {
@@ -23,6 +24,9 @@ export default function PresetPage() {
   const [firmName, setFirmName] = useState('');
   const [sourceName, setSourceName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showGap, setShowGap] = useState(false);
+  const [showPoints, setShowPoints] = useState(false);
+  const [gapMinutes, setGapMinutes] = useState('');
 
   const load = () => api.get('/api/v1/lead-statuses')
     .then((response) => setStatuses(response.data.data || []))
@@ -44,6 +48,26 @@ export default function PresetPage() {
   useEffect(() => { if (showClients) loadClients(); }, [showClients]);
   useEffect(() => { if (showFirms) loadFirms(); }, [showFirms]);
   useEffect(() => { if (showSources) loadSources(); }, [showSources]);
+
+  useEffect(() => {
+    if (!showGap) return;
+    api.get('/api/v1/wasted-time/setting')
+      .then((response) => setGapMinutes(response.data.data.minutes))
+      .catch((error) => toast(messageFrom(error), 'error'));
+  }, [showGap]);
+
+  const saveGap = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const response = await api.put('/api/v1/wasted-time/setting', { minutes: Number(gapMinutes) });
+      toast(response.data.message);
+    } catch (error) {
+      toast(messageFrom(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const addStatus = async (event) => {
     event.preventDefault();
@@ -291,6 +315,35 @@ export default function PresetPage() {
           </form>
         </article>
       )}
+
+      <button className={`card preset-choice ${showGap ? 'open' : ''}`} type="button" style={{ marginTop: 12 }} aria-expanded={showGap} onClick={() => setShowGap((open) => !open)}>
+        <span>
+          <strong>Wasted time</strong>
+          <span className="muted">Minutes allowed between calls</span>
+        </span>
+        <span className="muted">{showGap ? 'Hide' : 'Open'}</span>
+      </button>
+      {showGap && (
+        <article className="card lead-block">
+          <h3>Wasted time</h3>
+          <p className="muted">After a call ends, staff have this many minutes to make or answer the next call. Time beyond it counts as wasted. A change applies from now on.</p>
+          <form onSubmit={saveGap}>
+            <Field label="Allowed minutes">
+              <input aria-label="Allowed minutes" type="number" min="1" max="120" step="1" value={gapMinutes} onChange={(event) => setGapMinutes(event.target.value)} required />
+            </Field>
+            <button className="btn lead-wide" type="submit" disabled={busy}>Save</button>
+          </form>
+        </article>
+      )}
+
+      <button className={`card preset-choice ${showPoints ? 'open' : ''}`} type="button" style={{ marginTop: 12 }} aria-expanded={showPoints} onClick={() => setShowPoints((open) => !open)}>
+        <span>
+          <strong>Daily points</strong>
+          <span className="muted">Targets and points for the leaderboard</span>
+        </span>
+        <span className="muted">{showPoints ? 'Hide' : 'Open'}</span>
+      </button>
+      {showPoints && <PointsSetting />}
     </Page>
   );
 }

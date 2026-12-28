@@ -139,6 +139,9 @@ async function getWorkingTarget() {
 }
 
 async function saveWorkingTarget(user, body, meta) {
+  // Loaded here because the points rules read the targets from this file.
+  const points = require('./points');
+  await points.getHistory();
   const workingDays = body.workingDays;
   const metrics = BDA_WORKING_TARGET.metrics.map((item) => {
     const found = body.metrics.find((row) => row.key === item.key);
@@ -150,6 +153,7 @@ async function saveWorkingTarget(user, body, meta) {
     { key: 'bdaWorkingTarget', value, updatedBy: user._id },
     { upsert: true, new: true }
   );
+  await points.syncCallTargets(user);
   await recordAudit({
     user: user._id, username: user.username, action: 'target.working', module: 'targets', recordId: 'bdaWorkingTarget',
     newValues: value, ...meta,

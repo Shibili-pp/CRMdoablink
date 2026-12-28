@@ -11,10 +11,12 @@ const imports = require('../services/imports');
 const followups = require('../services/followups');
 const calls = require('../services/calls');
 const hourly = require('../services/hourly');
+const wasted = require('../services/wasted');
 const targets = require('../services/targets');
 const revenue = require('../services/revenue');
 const dashboard = require('../services/dashboard');
 const board = require('../services/leaderboard');
+const points = require('../services/points');
 const reports = require('../services/reports');
 const inbox = require('../services/inbox');
 const audit = require('../services/audit');
@@ -189,6 +191,7 @@ router.get('/calls/today-queue', requirePermission('calls.view'), q, action((req
 router.get('/calls/employees/export', requirePermission('calls.view'), q, action((req) => calls.exportEmployees(req.user, req.query)));
 router.get('/calls/staff/:id', requirePermission('calls.view'), id, q, action((req) => calls.employeeReport(req.user, req.params.id, req.query)));
 router.get('/calls', requirePermission('calls.view'), q, action((req) => calls.listCalls(req.user, req.query)));
+router.get('/calls/:id/number-history', requirePermission('calls.view'), id, q, action((req) => calls.numberHistory(req.user, req.params.id, req.query)));
 router.post('/calls/manual', requirePermission('calls.manual'), validate({ body: schemas.manualCall }), action((req, meta) => calls.createManual(req.user, req.body, meta)));
 router.post('/calls/dial', requirePermission('calls.manual'), validate({ body: schemas.dialRequest }), action((req) => calls.queueDial(req.user, req.body)));
 router.post('/calls/:id/notes', requirePermission('calls.manual'), id, validate({ body: schemas.note }), action((req, meta) => calls.addCallNote(req.user, req.params.id, req.body, meta)));
@@ -206,6 +209,14 @@ router.post('/android/devices/:id/revoke', requireAny('staff.manage', 'calls.syn
 router.post('/android/devices/:id/contacts-sync', requirePermission('contacts.sync'), id, validate({ body: schemas.contactToggle }), action((req, meta) => calls.setContactSync(req.user, req.params.id, req.body.enabled, meta)));
 router.get('/android/sync-status', requirePermission('calls.sync'), action((req) => calls.syncStatus(req.user)));
 router.get('/android/sync-history', requireAny('calls.view', 'calls.sync'), q, action((req) => calls.syncHistory(req.user, req.query)));
+
+router.get('/wasted-time', requirePermission('calls.view'), q, action((req) => wasted.list(req.user, req.query)));
+router.get('/wasted-time/pending', requirePermission('calls.view'), action((req) => wasted.pending(req.user)));
+router.post('/wasted-time/reasons', requirePermission('calls.view'), validate({ body: schemas.wastedReasons }), action((req) => wasted.submitReasons(req.user, req.body.items)));
+router.get('/wasted-time/requests', requirePermission('staff.manage'), q, action((req) => wasted.requests(req.user, req.query)));
+router.post('/wasted-time/:id/review', requirePermission('staff.manage'), id, validate({ body: schemas.wastedReview }), action((req, meta) => wasted.review(req.user, req.params.id, req.body, meta)));
+router.get('/wasted-time/setting', requirePermission('pipeline.manage'), action(() => wasted.getSetting()));
+router.put('/wasted-time/setting', requirePermission('pipeline.manage'), validate({ body: schemas.wastedSetting }), action((req, meta) => wasted.saveSetting(req.user, req.body.minutes, meta)));
 
 router.get('/hourly-reports/check-in', requirePermission('hourly.view'), action((req) => hourly.dueCheckIn(req.user)));
 router.post('/hourly-reports/check-in', requirePermission('hourly.view'), validate({ body: schemas.hourlyCheckIn }), action((req) => hourly.submitCheckIn(req.user, req.body)));
@@ -238,6 +249,9 @@ router.post('/invoices', requirePermission('revenue.manage'), validate({ body: s
 router.get('/dashboards/me', requirePermission('dashboard.view'), q, action((req) => dashboard.build(req.user, req.query)));
 router.get('/dashboards/sheet-leads', requirePermission('dashboard.view'), q, action((req) => dashboard.listSheetLeads(req.user, req.query)));
 router.get('/leaderboard', requirePermission('leaderboard.view'), q, action((req) => (req.query.view === 'team' ? board.teamBoard(req.user, req.query) : board.leaderboard(req.user, req.query))));
+router.get('/leaderboard/setting', requirePermission('pipeline.manage'), action(() => points.getSetting()));
+router.put('/leaderboard/setting', requirePermission('pipeline.manage'), validate({ body: schemas.dailyPoints }), action((req, meta) => points.saveSetting(req.user, req.body, meta)));
+router.get('/leaderboard/:id', requirePermission('leaderboard.view'), id, q, action((req) => board.details(req.user, req.params.id, req.query)));
 
 router.get('/reports', requirePermission('reports.view'), action(() => reports.catalog()));
 router.get('/reports/:type/export', requirePermission('reports.export'), validate({ params: schemas.typeParam, query: schemas.query }), action((req, meta) => reports.exportReport(req.user, req.params.type, req.query, meta)));

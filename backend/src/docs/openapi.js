@@ -58,7 +58,7 @@ module.exports = {
     '/revenue/summary': { get: { tags: ['Revenue'], summary: 'Pipeline, confirmed, collected and pending kept separate' } },
     '/payments': { post: { tags: ['Revenue'], summary: 'Record a full or partial payment' } },
     '/dashboards/me': { get: { tags: ['Dashboards'], summary: 'Role dashboard from live data' } },
-    '/leaderboard': { get: { tags: ['Leaderboard'], summary: 'Weighted leaderboard' } },
+    '/leaderboard': { get: { tags: ['Leaderboard'], summary: 'Daily performance points and ranking' } },
     '/reports': { get: { tags: ['Reports'], summary: 'Report catalog' } },
     '/reports/{type}': { get: { tags: ['Reports'], summary: 'Run a report' } },
     '/reports/{type}/export': { get: { tags: ['Reports'], summary: 'Export PDF, Excel or CSV' } },

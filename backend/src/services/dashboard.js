@@ -89,12 +89,11 @@ async function build(user, query = {}) {
   const general = await getGeneral();
   const range = viewRange(query, general.timezone);
   const snapshot = await counts(user, range);
-  const boardPeriod = range.preset === 'week' ? 'weekly' : range.preset === 'month' ? 'monthly' : 'daily';
   const [sources, statuses, teams, board] = await Promise.all([
     sourcePerformance(user, range),
     statusBreakdown(user, range),
     teamPerformance(user, range),
-    leaderboard(user, { period: boardPeriod, limit: 5, rangeStart: range.start.toISOString(), rangeEnd: range.end.toISOString() }).catch(() => ({ data: [] })),
+    leaderboard(user, { limit: 5, startDate: range.from, endDate: range.to }).catch(() => ({ data: [] })),
   ]);
   let cards = cardsFor(user.role, snapshot, range);
   let workingToday = null;

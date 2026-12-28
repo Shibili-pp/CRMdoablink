@@ -499,6 +499,27 @@ module.exports = {
     type: Joi.string().valid('casual', 'sick', 'earned', 'unpaid', 'other').required(),
     reason: Joi.string().allow(''),
   }),
+  wastedReasons: Joi.object({
+    items: Joi.array().items(Joi.object({
+      id: objectId.required(),
+      reason: Joi.string().trim().min(3).max(500).required(),
+    })).min(1).max(300).required(),
+  }),
+  wastedReview: Joi.object({
+    status: Joi.string().valid('reasonable', 'not_reasonable').required(),
+    note: Joi.string().trim().max(500).allow(''),
+  }),
+  wastedSetting: Joi.object({ minutes: Joi.number().integer().min(1).max(120).required() }),
+  dailyPoints: Joi.object({
+    weights: Joi.object(Object.fromEntries(
+      ['calls', 'talk', 'pipeline', 'amount', 'followup', 'wasted'].map((key) => [key, Joi.number().integer().min(0).max(100).required()])
+    )).required(),
+    targets: Joi.object({
+      pipeline: Joi.number().integer().min(1).max(1000).required(),
+      amount: Joi.number().min(1).max(100000000).required(),
+      wastedMinutes: Joi.number().integer().min(1).max(600).required(),
+    }).required(),
+  }),
   leaveReview: Joi.object({
     status: Joi.string().valid('approved', 'rejected').required(),
     reviewNote: Joi.string().allow(''),

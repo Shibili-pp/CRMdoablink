@@ -1569,6 +1569,7 @@ async function addToPipeline(user, id, meta) {
     await addActivity({
       lead, type: 'pipeline_added', actor: user,
       description: `${lead.leadCode} added to the pipeline`,
+      metadata: { staff: String(lead.assignedTo?._id || lead.assignedTo || '') },
     });
     await recordAudit({
       user: user._id, username: user.username, action: 'lead.pipeline', module: 'leads', recordId: lead.id,
@@ -1599,6 +1600,7 @@ async function updatePipeline(user, id, body, meta) {
       lead, type: 'payment_received', actor: user,
       description: approver ? `Payment of ₹${amount} received` : `Payment of ₹${amount} is waiting for confirmation`,
       newValue: { amount, state: lead.paymentState },
+      metadata: { staff: String(lead.assignedTo?._id || lead.assignedTo || '') },
     });
     return { data: presentLead(lead.toObject()), message: approver ? 'Payment received' : 'Sent for confirmation' };
   }
@@ -1616,6 +1618,7 @@ async function updatePipeline(user, id, body, meta) {
         lead: fresh, type: 'payment_received', actor: user,
         description: `Payment of ₹${fresh.paymentAmount || 0} confirmed`,
         newValue: { amount: fresh.paymentAmount, state: 'received' },
+        metadata: { staff: String(fresh.assignedTo?._id || fresh.assignedTo || '') },
       });
       return { data: presentLead(fresh.toObject()), message: 'Payment received' };
     }

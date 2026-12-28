@@ -25,6 +25,7 @@ import NotificationsPage from './pages/NotificationsPage';
 import PerformancePage from './pages/PerformancePage';
 import PresetPage from './pages/PresetPage';
 import ReportsPage from './pages/ReportsPage';
+import RequestsPage from './pages/RequestsPage';
 import SettingsPage from './pages/SettingsPage';
 import StaffPage from './pages/StaffPage';
 import UsersPage from './pages/UsersPage';
@@ -67,6 +68,7 @@ export default function App() {
         <Route path="/calls-today" element={<Permit permission="calls.view"><CallsTodayPage /></Permit>} />
         <Route path="/calls" element={<Permit permission="calls.view"><CallsPage /></Permit>} />
         <Route path="/hourly-reports" element={<Permit permission="hourly.view"><HourlyPage /></Permit>} />
+        <Route path="/requests" element={<Permit permission="staff.manage"><RequestsPage /></Permit>} />
         <Route path="/staff" element={<Permit permission="staff.view"><StaffPage /></Permit>} />
         <Route path="/users" element={<Permit roles={['OWNER']}><UsersPage /></Permit>} />
         <Route path="/targets" element={<Permit any={['targets.view', 'revenue.view']}><PerformancePage /></Permit>} />

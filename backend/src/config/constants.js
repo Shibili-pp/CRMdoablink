@@ -138,17 +138,6 @@ const ALERT_RULES = [
   { key: 'staff_unworked_leads', label: 'Too many unworked leads', threshold: 25, unit: 'count', enabled: true },
 ];
 
-const LEADERBOARD_WEIGHTS = {
-  revenueCollected: 30,
-  successfulSales: 20,
-  leadConversion: 15,
-  positiveLeads: 10,
-  demoCompletion: 10,
-  callingPerformance: 5,
-  followUpCompletion: 5,
-  targetAchievement: 5,
-};
-
 const IMPORT_FIELDS = [
   { key: 'name', label: 'Name', required: true },
   { key: 'phone', label: 'Phone', required: true },
@@ -249,7 +238,6 @@ module.exports = {
   LOST_STATUSES,
   BUCKET_PARK_STATUSES,
   ALERT_RULES,
-  LEADERBOARD_WEIGHTS,
   IMPORT_FIELDS,
   HEADER_ALIASES,
   CALL_TYPES,

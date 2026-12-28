@@ -28,4 +28,4 @@ That builds the frontend and copies it into `android/app/src/main/assets/www`.
 
 ## Build again
 
-Open this folder in Android Studio, or from `android/` run `gradlew.bat assembleRelease`. The SDK path belongs in `local.properties`. Current app version is `0.3.4` (versionCode 6).
+Open this folder in Android Studio, or from `android/` run `gradlew.bat assembleRelease`. The SDK path belongs in `local.properties`. Current app version is `0.3.5` (versionCode 7).

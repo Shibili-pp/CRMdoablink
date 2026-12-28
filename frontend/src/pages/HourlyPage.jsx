@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import api, { downloadFile } from '../api/client';
 import { DataTable, Field, Modal, Page, duration } from '../components/ui';
+import { WastedStatus, at, span } from '../components/WastedTime';
 import { messageFrom, useApp } from '../context/AppContext';
 
 const COLUMNS = [
@@ -40,6 +41,10 @@ function show(key, value) {
   if (key === 'paymentCollected') return money(value);
   if (key === 'totalCallDuration') return duration(value);
   return value ?? 0;
+}
+
+function timesText(count) {
+  return `${count} ${count === 1 ? 'time' : 'times'}`;
 }
 
 function metricColumns() {
@@ -260,7 +265,7 @@ export default function HourlyPage() {
       <div className="toolbar" role="group" aria-label="Report type">
         <div className="segment">
           <button className={`btn ${view === 'hourly' ? '' : 'secondary'}`} type="button" onClick={() => setView('hourly')}>Selected time</button>
-          <button className={`btn ${view === 'day' ? '' : 'secondary'}`} type="button" onClick={() => setView('day')}>Day summary</button>
+          <button className={`btn ${view === 'day' ? '' : 'secondary'}`} type="button" onClick={() => setView('day')}>EOD report</button>
         </div>
         {can('staff.view') && (
           <select aria-label="Staff" value={staffId} onChange={(event) => setStaffId(event.target.value)}>
@@ -326,8 +331,26 @@ export default function HourlyPage() {
           ...(canEdit ? [{ key: 'edit', label: '', render: (row) => row.id === 'total' ? null : <button className="btn secondary" type="button" onClick={() => openEditor(row)}>Edit</button> }] : []),
         ]} />
       ) : (
-        <DataTable loading={loading} rows={dayRows} empty="Nothing was recorded in this date range." columns={[{ key: 'staff', label: 'Staff' }, ...metricColumns()]} />
+        <DataTable loading={loading} rows={dayRows} empty="Nothing was recorded in this date range." columns={[
+          { key: 'staff', label: 'Staff' },
+          { key: 'wastedSeconds', label: 'Wasted Time', render: (row) => (row.wastedCount ? <strong className="gap-text">{span(row.wastedSeconds)} ({timesText(row.wastedCount)})</strong> : 'None') },
+          ...metricColumns(),
+        ]} />
       )}
+      {view === 'day' && <p className="muted">Wasted time shows here only after an admin marks it not reasonable.</p>}
+      {view === 'day' && (dayReport?.rows || []).filter((row) => row.wasted?.length).map((row) => (
+        <article key={row.staffId} className="card hour-staff">
+          <h3>{row.name}: wasted {span(row.wastedSeconds)}, {timesText(row.wastedCount)}</h3>
+          <ul className="preset-list">
+            {row.wasted.map((gap) => (
+              <li key={gap.id}>
+                <span>{at(gap.from)} to {at(gap.to, false)}, {span(gap.seconds)}{gap.reason && <span className="muted"> {gap.reason}</span>}{gap.adminNote && <span className="muted"> Admin: {gap.adminNote}</span>}</span>
+                <WastedStatus status={gap.status} />
+              </li>
+            ))}
+          </ul>
+        </article>
+      ))}
       {user?.role !== 'STAFF' && (
         <section>
           <h2>Submitted hourly reports</h2>

@@ -3,11 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import api, { downloadFile } from '../api/client';
 import { Badge, DataTable, Field, Page, duration } from '../components/ui';
+import { WastedTimePanel, at, gapClass, gapColumns, withGaps } from '../components/WastedTime';
+import NumberHistory from '../components/NumberHistory';
 import { messageFrom, useApp } from '../context/AppContext';
 
 const SECTIONS = [
   ['overview', 'Overview'],
   ['history', 'Call History'],
+  ['wasted', 'Wasted Time'],
   ['recordings', 'Call Recordings'],
   ['employees', 'Employee Performance'],
   ['targets', 'Calling Targets'],
@@ -33,6 +36,8 @@ const STATUSES = [
   ['no_answer', 'No answer'],
   ['not_connected', 'Not connected'],
 ];
+
+const DIRECTIONS = { incoming: 'Incoming', outgoing: 'Outgoing', missed: 'Missed' };
 
 const CALL_TARGETS = new Set(['daily_calls', 'daily_connected_calls', 'call_duration']);
 
@@ -82,6 +87,10 @@ export default function CallsPage() {
   const [detailCalls, setDetailCalls] = useState([]);
   const [detailMeta, setDetailMeta] = useState({ page: 1, pages: 1 });
   const [detailPage, setDetailPage] = useState(1);
+  const [show, setShow] = useState('calls');
+  const [reviews, setReviews] = useState(0);
+  const [historyOf, setHistoryOf] = useState('');
+  const reviewed = () => setReviews((value) => value + 1);
   const canOpenCalls = CALL_DETAIL_ROLES.has(user?.role);
 
   const params = () => {
@@ -109,7 +118,7 @@ export default function CallsPage() {
         setCallMeta(response.data.meta || { page: 1, pages: 1 });
       }).catch((error) => toast(messageFrom(error), 'error'));
     }
-  }, [section, preset, from, to, staffId, page, query, employeeQuery]);
+  }, [section, preset, from, to, staffId, page, query, employeeQuery, reviews]);
 
   useEffect(() => {
     if (!detailOpen || section !== 'overview' || !canOpenCalls) return undefined;
@@ -119,7 +128,7 @@ export default function CallsPage() {
       setDetailMeta(response.data.meta || { page: 1, pages: 1 });
     }).catch((error) => toast(messageFrom(error), 'error'));
     return undefined;
-  }, [detailOpen, section, preset, from, to, staffId, detailPage, canOpenCalls]);
+  }, [detailOpen, section, preset, from, to, staffId, detailPage, canOpenCalls, reviews]);
 
   useEffect(() => {
     if (section === 'recordings') {
@@ -178,6 +187,19 @@ export default function CallsPage() {
   };
 
   const summary = analytics?.summary;
+  const rangeText = rangeQuery(preset, from, to).toString();
+  const wastedPanel = <WastedTimePanel query={rangeText} staffId={staffId} onStaff={can('staff.view') ? setStaffId : undefined} onReviewed={reviewed} />;
+  const numberCell = (row) => (canOpenCalls && row.phoneDisplay ? (
+    <button className="link-button" type="button" title="Show every call with this number" onClick={() => setHistoryOf(row._id)}>{row.phoneDisplay}</button>
+  ) : row.phoneDisplay);
+  const showFilter = (
+    <label className="field"><span>Show</span>
+      <select aria-label="Show calls or wasted time" value={show} onChange={(event) => setShow(event.target.value)}>
+        <option value="calls">Calls and wasted time</option>
+        <option value="wasted">Only wasted time</option>
+      </select>
+    </label>
+  );
   const employees = [...(analytics?.staff || [])]
     .filter((row) => !employeeQuery || row.name.toLowerCase().includes(employeeQuery.trim().toLowerCase()))
     .sort((a, b) => (b[sort] || 0) - (a[sort] || 0));
@@ -188,6 +210,7 @@ export default function CallsPage() {
         {(section === 'overview' || section === 'employees') && <button className="btn secondary" type="button" onClick={() => downloadFile(`/api/v1/calls/employees/export?${params().toString()}`, 'calling-employees.xlsx').then(() => toast('Excel downloaded')).catch((error) => toast(messageFrom(error), 'error'))}>Excel</button>}
       </>
     }>
+      {historyOf && <NumberHistory callId={historyOf} onClose={() => setHistoryOf('')} />}
       <div className="toolbar" role="tablist" aria-label="Calling sections">
         <div className="segment segment-scroll">
           {SECTIONS.map(([key, label]) => (
@@ -195,7 +218,7 @@ export default function CallsPage() {
           ))}
         </div>
       </div>
-      {['overview', 'history', 'employees', 'person'].includes(section) && (
+      {['overview', 'history', 'wasted', 'employees', 'person'].includes(section) && (
         <div className="toolbar" role="group" aria-label="Call dates">
           <div className="segment segment-scroll">
             {PRESETS.map(([key, label]) => (
@@ -265,11 +288,13 @@ export default function CallsPage() {
                 <h3 className="panel-title">Calls in this period</h3>
                 <button className="btn secondary" type="button" onClick={() => setDetailOpen(false)}>Close</button>
               </div>
-              <DataTable rows={detailCalls} empty="No calls in this period" page={detailMeta.page} pages={detailMeta.pages} onPage={setDetailPage} columns={[
-                { key: 'when', label: 'Date and time', render: (row) => clock(row.startedAt) },
+              <div className="filters">{showFilter}</div>
+              {show === 'wasted' ? wastedPanel : <DataTable rows={withGaps(detailCalls)} rowClass={(row) => gapClass(row.gap)} empty="No calls in this period" page={detailMeta.page} pages={detailMeta.pages} onPage={setDetailPage} columns={gapColumns([
+                { key: 'startedAt', label: 'Started', render: (row) => clock(row.startedAt) },
+                { key: 'endedAt', label: 'Ended', render: (row) => at(row.endedAt, false) },
                 { key: 'contactName', label: 'Contact name', render: (row) => row.contactName?.trim() || 'Not saved in phone' },
-                { key: 'phoneDisplay', label: 'Contact number' },
-                { key: 'callType', label: 'Direction', render: (row) => row.callType === 'incoming' ? 'Incoming' : row.callType === 'missed' ? 'Missed' : 'Outgoing' },
+                { key: 'phoneDisplay', label: 'Contact number', render: numberCell },
+                { key: 'callType', label: 'Direction', render: (row) => DIRECTIONS[row.callType] },
                 { key: 'durationSeconds', label: 'Duration', render: (row) => duration(row.durationSeconds) },
                 { key: 'employee', label: 'Staff', render: (row) => row.staff?.name || '—' },
                 { key: 'assignedLead', label: 'Lead assigned to this staff', render: (row) => row.assignedLead ? (
@@ -278,7 +303,7 @@ export default function CallsPage() {
                     <button className="btn secondary" type="button" onClick={() => navigate(`/leads/${row.assignedLead.id}`)}>View</button>
                   </span>
                 ) : 'Not in this employee’s leads' },
-              ]} />
+              ], 'assignedLead', reviewed)} />}
             </article>
           )}
           <div className="grid two" style={{ marginTop: 14 }}>
@@ -300,6 +325,7 @@ export default function CallsPage() {
             <label className="field"><span>Search</span>
               <input aria-label="Search calls" placeholder="Name or phone" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
             </label>
+            {showFilter}
           </div>
           {can('calls.manual') && (
             <form className="form-grid card" onSubmit={saveManual}>
@@ -313,13 +339,14 @@ export default function CallsPage() {
               <div className="full"><button className="btn" type="submit">Save manual call</button></div>
             </form>
           )}
-          <DataTable rows={calls} empty="No calls in your view" page={callMeta.page} pages={callMeta.pages} onPage={setPage} columns={[
-            { key: 'when', label: 'When', render: (row) => clock(row.startedAt) },
-            { key: 'contact', label: 'Contact', render: (row) => row.contactName || row.lead?.name || '—' },
-            { key: 'phoneDisplay', label: 'Phone' },
+          {show === 'wasted' ? wastedPanel : <DataTable rows={withGaps(calls)} rowClass={(row) => gapClass(row.gap)} empty="No calls in your view" page={callMeta.page} pages={callMeta.pages} onPage={setPage} columns={gapColumns([
+            { key: 'startedAt', label: 'Started', render: (row) => clock(row.startedAt) },
+            { key: 'endedAt', label: 'Ended', render: (row) => at(row.endedAt, false) },
+            { key: 'contactName', label: 'Contact', render: (row) => row.contactName || row.lead?.name || '—' },
+            { key: 'phoneDisplay', label: 'Phone', render: numberCell },
             { key: 'employee', label: 'Employee', render: (row) => row.staff?.name || '—' },
             { key: 'lead', label: 'Lead', render: (row) => row.lead ? <button className="btn ghost" type="button" onClick={() => navigate(`/leads/${row.lead._id}`)}>{row.lead.leadCode}</button> : row.matchStatus },
-            { key: 'callType', label: 'Direction' },
+            { key: 'callType', label: 'Direction', render: (row) => DIRECTIONS[row.callType] },
             { key: 'status', label: 'Status', render: (row) => <Badge>{row.status}</Badge> },
             { key: 'durationSeconds', label: 'Duration', render: (row) => duration(row.durationSeconds) },
             { key: 'source', label: 'Source', render: (row) => <Badge tone={row.dataSource === 'android_sync' ? 'success' : 'warning'}>{row.dataSource}</Badge> },
@@ -329,9 +356,11 @@ export default function CallsPage() {
                 <button className="btn secondary" type="button" onClick={(event) => { event.stopPropagation(); saveNote(row._id); }}>Save</button>
               </span>
             ) : (row.notes || '—') },
-          ]} />
+          ], 'note', reviewed)} />}
         </>
       )}
+
+      {section === 'wasted' && wastedPanel}
 
       {section === 'recordings' && (
         <div>

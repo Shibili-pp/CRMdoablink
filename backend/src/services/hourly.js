@@ -5,6 +5,7 @@ const { localHourRange, dateKeyFromDate, zonedParts, viewRange, combineLocal } =
 const { getGeneral } = require('./settings');
 const { recordAudit } = require('./audit');
 const { summarizeCalls } = require('./calls');
+const wasted = require('./wasted');
 const { recordScope, isElevated, staffScope } = require('./access');
 const { workingTarget } = require('./targets');
 const { COMPANY, WON_STATUSES, POSITIVE_STATUSES } = require('../config/constants');
@@ -64,6 +65,19 @@ function displayValue(key, value) {
 
 function sheetLines(sheet) {
   return SHEET_COLUMNS.map(([key, label]) => `${label}: ${displayValue(key, sheet?.[key])}`);
+}
+
+function wastedSpan(row, timeZone) {
+  const time = (value) => new Date(value).toLocaleTimeString('en-IN', { timeZone, hour: '2-digit', minute: '2-digit' });
+  return `${time(row.from)} to ${time(row.to)}`;
+}
+
+function wastedLines(rows, timeZone) {
+  const totals = wasted.totalsOf(rows);
+  return [
+    `Wasted Time: ${formatDuration(totals.seconds)} (${totals.count} times)`,
+    ...rows.map((row) => `- ${row.dateKey} ${wastedSpan(row, timeZone)}, ${formatDuration(row.seconds)}, Not reasonable${row.reason ? `: ${row.reason}` : ''}${row.adminNote ? ` (Admin: ${row.adminNote})` : ''}`),
+  ];
 }
 
 function sumSheets(sheets) {
@@ -303,10 +317,10 @@ async function list(user, query) {
 }
 
 async function peopleFor(user, query) {
-  if (user.role === 'STAFF') return User.find({ _id: user._id }).select('name team branch');
+  if (user.role === 'STAFF') return User.find({ _id: user._id }).select('name role team branch workStart workEnd');
   const filter = { deletedAt: null, isActive: true, role: { $in: ['STAFF', 'TEAM_LEADER'] }, ...staffScope(user) };
   if (query.staff) filter._id = query.staff;
-  return User.find(filter).select('name team branch').sort({ name: 1 });
+  return User.find(filter).select('name role team branch workStart workEnd').sort({ name: 1 });
 }
 
 async function windowReport(user, query) {
@@ -345,16 +359,24 @@ async function day(user, query) {
   const general = await getGeneral();
   const range = viewRange(query, general.timezone);
   const people = await peopleFor(user, query);
+  // Only time an admin marked not reasonable is reported.
+  const gaps = (await wasted.gapsFor(people, range.start, range.end, general.timezone)).filter((gap) => gap.status === 'not_reasonable');
   const rows = [];
   for (const person of people) {
     const sheet = await sheetFor(person, range.start, range.end);
     if (!hasActivity(sheet)) continue;
-    rows.push({ staffId: person._id, name: person.name, ...sheet });
+    const own = gaps.filter((gap) => gap.staffId === String(person._id));
+    const { count, seconds } = wasted.totalsOf(own);
+    rows.push({ staffId: person._id, name: person.name, ...sheet, wastedCount: count, wastedSeconds: seconds, wasted: own });
   }
-  const totals = sumSheets(rows);
+  const totals = {
+    ...sumSheets(rows),
+    wastedCount: rows.reduce((sum, row) => sum + row.wastedCount, 0),
+    wastedSeconds: rows.reduce((sum, row) => sum + row.wastedSeconds, 0),
+  };
   const columns = SHEET_COLUMNS.map(([key, label]) => ({ key, label }));
-  const blocks = rows.map((row) => ['DoablinkOrbit day report', row.name, range.label, ...sheetLines(row)].join('\n'));
-  blocks.push(['Total', range.label, ...sheetLines(totals)].join('\n'));
+  const blocks = rows.map((row) => ['DoablinkOrbit EOD report', row.name, range.label, ...sheetLines(row), ...wastedLines(row.wasted, general.timezone)].join('\n'));
+  blocks.push(['Total', range.label, ...sheetLines(totals), `Wasted Time: ${formatDuration(totals.wastedSeconds)} (${totals.wastedCount} times)`].join('\n'));
   return {
     data: {
       period: { preset: range.preset, label: range.label, from: range.from, to: range.to, start: range.start, end: range.end },
@@ -447,6 +469,8 @@ function excelRows(headers, records) {
   return records.map((record) => headers.map((header) => {
     if (header === 'Hour') return record.hour;
     if (header === 'Staff') return record.staff;
+    if (header === 'Wasted Time') return formatDuration(record.wastedSeconds);
+    if (header === 'Times Wasted') return record.wastedCount || 0;
     const column = SHEET_COLUMNS.find(([, label]) => label === header);
     if (!column) return '';
     const [key] = column;
@@ -455,7 +479,7 @@ function excelRows(headers, records) {
   }));
 }
 
-async function toXlsx(title, periodLabel, headers, records) {
+async function toXlsx(title, periodLabel, headers, records, details = []) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = COMPANY.productName;
   const sheet = workbook.addWorksheet(title.slice(0, 28) || 'Report');
@@ -474,18 +498,28 @@ async function toXlsx(title, periodLabel, headers, records) {
       sheet.getRow(row).getCell(paymentIndex).numFmt = '"₹"#,##0';
     }
   }
+  if (details.length) {
+    const { timezone } = await getGeneral();
+    const list = workbook.addWorksheet('Wasted time');
+    list.addRow(['Staff', 'Date', 'Time', 'Wasted', 'Status', 'Reason', 'Admin reason']).font = { bold: true };
+    details.forEach((row) => list.addRow([row.staffName, row.dateKey, wastedSpan(row, timezone), formatDuration(row.seconds), 'Not reasonable', row.reason, row.adminNote]));
+    [22, 14, 24, 12, 20, 50, 50].forEach((width, index) => { list.getColumn(index + 1).width = width; });
+  }
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
 async function exportReport(user, query) {
   const headers = ['Staff', ...SHEET_COLUMNS.map(([, label]) => label)];
+  let details = [];
   let title;
   let periodLabel;
   let records;
   let filename;
   if (query.view === 'day') {
     const result = await day(user, query);
-    title = 'Day report';
+    title = 'EOD report';
+    headers.push('Wasted Time', 'Times Wasted');
+    details = result.data.rows.flatMap((row) => row.wasted);
     periodLabel = result.data.period.label;
     records = [
       ...result.data.rows.map((row) => ({ ...row, staff: row.name })),
@@ -504,7 +538,7 @@ async function exportReport(user, query) {
     const toStamp = result.data.period.toTime.replace(':', '');
     filename = `doablinkorbit-hourly-report-${result.data.period.dateKey}-${fromStamp}-${toStamp}.xlsx`;
   }
-  const buffer = await toXlsx(title, periodLabel, headers, records);
+  const buffer = await toXlsx(title, periodLabel, headers, records, details);
   return {
     download: {
       buffer,
