@@ -1,0 +1,17 @@
+# SITE_HOST and ORIGIN_KEY are in /etc/caddy/crmorbit.env
+{
+	servers {
+		# Safe because requests without the key are refused: only CloudFront gets through.
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+{$SITE_HOST} {
+	@cloudfront header X-Origin-Key {$ORIGIN_KEY}
+	handle @cloudfront {
+		reverse_proxy 127.0.0.1:5000
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

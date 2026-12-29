@@ -1,0 +1,12 @@
+[Unit]
+Description=Copy the CRM database to backup storage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=crmorbit
+EnvironmentFile=/opt/crmorbit/shared/crm.env
+EnvironmentFile=/opt/crmorbit/shared/backup.env
+ExecStart=/usr/local/bin/crmorbit-backup
+PrivateTmp=true

@@ -1,0 +1,20 @@
+[Unit]
+Description=DoablinkOrbit CRM backend
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=crmorbit
+WorkingDirectory=/opt/crmorbit/current/backend
+EnvironmentFile=/opt/crmorbit/shared/crm.env
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/crmorbit/shared
+
+[Install]
+WantedBy=multi-user.target

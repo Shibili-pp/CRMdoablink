@@ -31,7 +31,9 @@ function limitKey(req) {
 
 function createApp() {
   const app = express();
-  if (process.env.TRUST_PROXY === 'true' || process.env.RENDER === 'true') app.set('trust proxy', 1);
+  // A number says how many proxies are in front. On AWS there are two: CloudFront and Caddy.
+  const proxies = Number(process.env.TRUST_PROXY) || (process.env.TRUST_PROXY === 'true' || process.env.RENDER === 'true' ? 1 : 0);
+  if (proxies) app.set('trust proxy', proxies);
   app.disable('x-powered-by');
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: corsOrigin, credentials: true }));

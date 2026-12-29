@@ -25,9 +25,9 @@ import java.util.UUID
 private val AUTOSTART_MAKERS = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "vivo", "oneplus", "tecno", "infinix", "itel", "huawei", "honor")
 
 object PhoneLink {
-    const val VERSION = "0.3.7"
+    const val VERSION = "0.3.8"
     const val WEB = "https://crmorbit.doablink.workers.dev/"
-    const val API = "https://crmdoablink.onrender.com/api/v1"
+    const val API = "https://d2ryg5u6165s5j.cloudfront.net/api/v1"
     const val HOST = "crmorbit.doablink.workers.dev"
 
     const val BOOT = """
